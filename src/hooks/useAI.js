@@ -1,5 +1,5 @@
 'use client'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { authHeaders as headerAuth } from '../lib/clientToken'
 
 // AI hook: structured diagnostics via the Battery Intelligence Engine, plus
@@ -11,6 +11,25 @@ export function useAI() {
   const [diagnostic, setDiagnostic] = useState(null)
   const [diagnosticLoading, setDiagnosticLoading] = useState(false)
   const [diagnosticError, setDiagnosticError] = useState(null)
+
+  // Pre-load latest verified diagnostic on mount if available
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/ai/diagnostics?limit=1', { headers: headerAuth() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.diagnostics?.length > 0) {
+          const latest = data.diagnostics[0]
+          if (latest?.result) {
+            setDiagnostic((prev) => (prev ? prev : latest.result))
+          }
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Legacy single-reading analysis (dashboard + custom input).
   const runAnalysis = useCallback(async ({ batteryId = 'BAT001', analysisType = 'current', payload = null } = {}) => {
@@ -33,8 +52,9 @@ export function useAI() {
             : 'AI analysis failed')
         throw new Error(errorMsg)
       }
-      if (result.analysis) {
+      if (result.analysis || result.result) {
         setAnalysis(result.analysis)
+        setDiagnostic(result.result || (typeof result.analysis === 'object' ? result.analysis : null))
         setAnalysisError(null)
       }
       return result
@@ -102,14 +122,15 @@ export function useAI() {
 
   return {
     analysis,
+    result: diagnostic,
+    diagnostic,
     loading,
     analysisError,
     runAnalysis,
-    diagnostic,
-    diagnosticLoading,
-    diagnosticError,
     runDiagnostic,
     fetchDiagnostics,
     deleteDiagnostic,
+    diagnosticLoading,
+    diagnosticError,
   }
 }

@@ -477,24 +477,30 @@ Hardware Configuration:
 - Cycle metric definition: Discharge throughput EFC (accumulated discharged Ah / nominal capacity)
 - Estimated discharge runtime at current load: ${runtimeDesc}
 
+INTEGRATED BATTERY ENCLOSURE & OFF-GAS SENSING SUITE:
+- The ambient & gas sensors are integrated directly into the battery pack enclosure to monitor for electrolyte leakage, cell venting, and hazardous outgassing before thermal runaway occurs:
+  * DHT11: Pack enclosure internal temperature & humidity (detects thermal dissipation limits & moisture-induced short-circuit risk)
+  * MQ-2: Battery compartment combustible venting gas & smoke (detects cell degassing, H₂, and hydrocarbons from separator failure)
+  * MQ-135: Battery electrolyte solvent leakage & toxic fumes (detects evaporating organic carbonate solvents DMC/DEC/EMC and chemical degradation vapors)
+
 Deterministic safety engine verdict (authoritative, do not contradict):
 - State: ${safety.state}
 - Risk score: ${safety.score}/100
 - Unknown/unreported fields: ${safety.unknown.length ? safety.unknown.join(', ') : 'none'}
 ${violations ? 'Detected violations:\n' + violations : '- No safety violations.'}
 
-Validated live telemetry (missing fields are NOT reported — do not invent them):
-- Voltage: ${orNotReported(a.voltage ?? a.battery?.voltage, 'V')} (dV/dt: ${orNotReported(a.dV_dt ?? a.battery?.dV_dt, 'V/min')})
-- Current: ${orNotReported(a.current ?? a.battery?.current, 'A')} (${orNotReported(a.current_mA ?? (a.current != null ? (a.current * 1000).toFixed(1) : null), 'mA')}, direction: ${orNotReported(a.opDirection || 'DISCHARGING')})
-- Power: ${orNotReported(a.power ?? a.battery?.power, 'W')} (${orNotReported(a.power_mW ?? (a.power != null ? (a.power * 1000).toFixed(1) : null), 'mW')})
-- Temperature: ${orNotReported(a.temperature ?? a.environment?.temperature, '°C')} (dT/dt: ${orNotReported(a.dT_dt ?? a.environment?.dT_dt, '°C/min')})
-- Humidity: ${orNotReported(a.humidity ?? a.environment?.humidity, '%')}
-- SOC: ${orNotReported(a.soc ?? a.battery?.soc, '%')} (Method: ${orNotReported(a.socMethod, 'OCV mapping')})
-- SOH: ${orNotReported(a.soh ?? a.battery?.soh, '%')} (Note: SOH resistance measurement is honest and only active when load >= 50mA)
-- BHI: ${orNotReported(a.bhi ?? a.risk?.bhi, '/100')}
+Validated live telemetry (REAL MEASURED SENSOR VALUES — missing fields are NOT reported, never invent them):
+- Pack Voltage: ${orNotReported(a.voltage ?? a.battery?.voltage, 'V')} (dV/dt: ${orNotReported(a.dV_dt ?? a.battery?.dV_dt, 'V/min')})
+- Load Current: ${orNotReported(a.current ?? a.battery?.current, 'A')} (${orNotReported(a.current_mA ?? (a.current != null ? (a.current * 1000).toFixed(1) : null), 'mA')}, direction: ${orNotReported(a.opDirection || 'DISCHARGING')})
+- Load Power: ${orNotReported(a.power ?? a.battery?.power, 'W')} (${orNotReported(a.power_mW ?? (a.power != null ? (a.power * 1000).toFixed(1) : null), 'mW')})
+- Enclosure Temperature: ${orNotReported(a.temperature ?? a.environment?.temperature, '°C')} (dT/dt: ${orNotReported(a.dT_dt ?? a.environment?.dT_dt, '°C/min')})
+- Enclosure Humidity: ${orNotReported(a.humidity ?? a.environment?.humidity, '%')}
+- State of Charge (SOC): ${orNotReported(a.soc ?? a.battery?.soc, '%')} (Method: ${orNotReported(a.socMethod, 'OCV mapping')})
+- State of Health (SOH): ${orNotReported(a.soh ?? a.battery?.soh, '%')} (Note: SOH resistance measurement is honest and only active when load >= 50mA)
+- Battery Health Index (BHI): ${orNotReported(a.bhi ?? a.risk?.bhi, '/100')}
 - Internal resistance: ${orNotReported(a.resistance ?? a.battery?.resistance, ' mΩ')} ${a.resistanceAdvisory ? `(${a.resistanceAdvisory})` : ''}
-- MQ-2: ${orNotReported(gas.index_mq2 ?? a.mq2, ' ADC')}
-- MQ-135: ${orNotReported(gas.index_mq135 ?? a.mq135, ' ADC')}
+- Battery Off-Gassing (MQ-2): ${orNotReported(gas.index_mq2 ?? a.mq2, ' ADC')} (Baseline: ~300 ADC; Elevated: >1500 ADC indicates venting/degassing)
+- Electrolyte Vapor (MQ-135): ${orNotReported(gas.index_mq135 ?? a.mq135, ' ADC')} (Baseline: ~150 ADC; Elevated: >300 ADC indicates solvent evaporation/leakage)
 - Energy throughput: ${orNotReported(a.energyWh ?? a.battery?.energyWh, ' Wh')}
 - Firmware: ${orNotReported(a.firmware, '')}
 
@@ -502,8 +508,11 @@ ${histBlock}
 Validation issues:
 ${validationIssues || '- No validation issues.'}${alertBlock}
 
-SENSOR-FUSION EXPLANATION MODE:
-When Battery Hazard Index (BHI) is elevated (>25) or when violations occur, explicitly state in "battery_health_summary" WHICH specific physical inputs (voltage, temperature, combustible gas MQ-2, air quality MQ-135, current) you are weighting most heavily, how they interact, and specify their weighting breakdown in "sensor_fusion_weights".
+SENSOR-FUSION & OFF-GAS DIAGNOSIS INSTRUCTION:
+1. Ground every statement strictly in the REAL measured sensor values above.
+2. If MQ-2 or MQ-135 are elevated, explicitly report whether the battery shows signs of hazardous electrolyte leakage, cell casing venting, or early thermal runaway outgassing.
+3. If temperature is elevated or rising fast alongside gas elevation, treat this as a high-severity thermal runaway precursor.
+4. When BHI is elevated (>25) or when violations occur, explicitly state in "battery_health_summary" WHICH specific physical inputs you are weighting most heavily and provide the breakdown in "sensor_fusion_weights".
 
 Produce a structured diagnostic as VALID JSON only, with exactly this shape:
 {

@@ -96,13 +96,13 @@ Battery Vital is designed as a distributed, multi-tiered Internet of Things (IoT
 #define SCL_PIN             22    // I2C Serial Clock (requires 4.7kΩ pull-up)
 #define INA219_I2C_ADDR     0x40  // Default address (A0/A1 tied to GND)
 
-// --- Digital Ambient Sensors ---
-#define DHT_PIN             4     // DHT11 Single-Wire Digital Bus (3.3V)
-#define DHT_TYPE            DHT11 // Temperature & Relative Humidity
+// --- Battery Enclosure Ambient & Off-Gas Leakage Sensors ---
+#define DHT_PIN             4     // DHT11 Digital Bus: Battery Compartment Temperature & Humidity
+#define DHT_TYPE            DHT11 // Enclosure thermal buildup & dew-point tracking
 
-// --- Analog Gas & Air Quality Sensors (ADC1 Only) ---
-#define MQ2_PIN             34    // MQ-2 Combustible Gas/Smoke (ADC1_CHANNEL_6)
-#define MQ135_PIN           35    // MQ-135 Hazardous Air/CO2 (ADC1_CHANNEL_7)
+// --- Analog Battery Off-Gassing & Leakage Sensors (ADC1 Only) ---
+#define MQ2_PIN             34    // MQ-2 Battery Venting / Combustible Gas Sensor (ADC1_CHANNEL_6)
+#define MQ135_PIN           35    // MQ-135 Electrolyte Solvent / Hazardous Fume Sensor (ADC1_CHANNEL_7)
 
 // --- Actuator Outputs ---
 #define BUZZER_PIN          25    // Active Buzzer Driver (Tx Beep & Danger Alarm Cadences)
@@ -121,16 +121,16 @@ Battery Vital is designed as a distributed, multi-tiered Internet of Things (IoT
 
 ### 2.2 Sensor Specifications & Operating Windows
 
-| Sensor | Interface | Measured Metric | Physical Range | Nominal Resolution | Electrical Accuracy | Sample Interval |
-|--------|-----------|-----------------|----------------|--------------------|---------------------|-----------------|
-| **INA219** | I2C (3.3V) | Bus Voltage | 0.0V – 26.0V | 0.8 mV | ±0.5% | 1.5 s |
-| | | Shunt Drop | ±320 mV | 0.01 mV | ±0.5% | 1.5 s |
-| | | Current | ±3.2 A (Extendable) | 0.8 mA | ±1.0% | 1.5 s |
-| | | Power | 0.0W – 83.2W | Calculated | $\pm(V \times I)$ | 1.5 s |
-| **DHT11** | 1-Wire Digital | Temperature | 0.0°C – 50.0°C | 1.0°C | ±2.0°C | 2.0 s min |
-| | | Humidity | 20.0% – 80.0%RH| 1.0% | ±5.0%RH | 2.0 s min |
-| **MQ-2** | Analog (0–3.3V via divider)| Combustible Gas / Smoke | 300 – 10,000 ppm | 12-bit ADC | Semi-quantitative | 1.5 s |
-| **MQ-135** | Analog (0–3.3V via divider)| Air Quality / CO₂ / VOCs | 10 – 1,000 ppm | 12-bit ADC | Semi-quantitative | 1.5 s |
+| Sensor | Interface | Measured Metric | Physical Range | Nominal Resolution | Function in Battery System | Sample Interval |
+|--------|-----------|-----------------|----------------|--------------------|----------------------------|-----------------|
+| **INA219** | I2C (3.3V) | Bus Voltage | 0.0V – 26.0V | 0.8 mV | Pack electrical potential | 1.5 s |
+| | | Shunt Drop | ±320 mV | 0.01 mV | Pack current & resistance | 1.5 s |
+| | | Current | ±3.2 A (15A peak) | 0.8 mA | Charge/discharge flow | 1.5 s |
+| | | Power | 0.0W – 83.2W | Calculated | Electrical load dissipated | 1.5 s |
+| **DHT11** | 1-Wire Digital | Enclosure Temp | 0.0°C – 50.0°C | 1.0°C | Pack ambient overheating | 2.0 s min |
+| | | Enclosure RH% | 20.0% – 80.0%RH| 1.0% | Condensation & short risk | 2.0 s min |
+| **MQ-2** | Analog (ADC1) | Combustible Gas / Venting | 300 – 10,000 ppm | 12-bit ADC | Cell rupture & H₂ venting | 1.5 s |
+| **MQ-135** | Analog (ADC1) | Electrolyte Solvents / VOCs| 10 – 1,000 ppm | 12-bit ADC | Electrolyte leakage (DMC/DEC) | 1.5 s |
 
 ### 2.3 Power Budget & Supply Distribution
 

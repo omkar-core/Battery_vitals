@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getDB } from '../../../lib/mongodb'
-import { analyzeBatteryData, predictFailure, askBatteryAssistant } from '../../../lib/gemini'
+import { analyzeBatteryData, predictFailure, askBatteryAssistant, runBatteryDiagnostic } from '../../../lib/gemini'
 import { getLatestTelemetry } from '../../../lib/firebaseAdmin'
 import { checkRateLimit, getClientIp } from '../../../lib/rateLimit'
 import { sanitizeString } from '../../../lib/security'
@@ -83,6 +83,7 @@ export async function POST(request) {
     // -------------------------------------------------------------------------
 
     let analysis = ''
+    let diagnosticResult = null
 
     // 1. Conversational Chatbot Question
     if (question) {
@@ -98,10 +99,12 @@ export async function POST(request) {
           .sort({ timestamp: -1 })
           .limit(50)
           .toArray()
-      } catch (e) { /* history unavailable â€” predictFailure handles empty array */ }
+      } catch (e) { /* history unavailable — predictFailure handles empty array */ }
       analysis = await predictFailure(history)
     } else {
       // 3. Standard Structured Health Analysis
+      const diagOutcome = await runBatteryDiagnostic({ latest, forced: true }).catch(() => null)
+      diagnosticResult = diagOutcome?.result || null
       analysis = await analyzeBatteryData(latest)
     }
 
@@ -122,9 +125,10 @@ export async function POST(request) {
 
       // Store structured object if analysis is a JSON object; otherwise store text.
       const analysisPayload =
-        analysis && typeof analysis === 'object'
+        diagnosticResult ||
+        (analysis && typeof analysis === 'object'
           ? analysis
-          : { text: sanitizeString(String(analysis), 5000) }
+          : { text: sanitizeString(String(analysis), 5000) })
 
       await db.collection('predictions').insertOne({
         batteryId: latest.batteryId || batteryId,
@@ -144,6 +148,7 @@ export async function POST(request) {
     return NextResponse.json({
       success: true,
       analysis,
+      result: diagnosticResult,
       safetyState: safety.state,
       riskScore: safety.score,
       timestamp: new Date().toISOString(),

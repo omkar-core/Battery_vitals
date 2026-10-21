@@ -38,7 +38,7 @@ const CIRC = 2 * Math.PI * 82
 
 export default function Dashboard() {
   const { data, history, connected, mode, error, sendControl } = useRealTimeData()
-  const { analysis, loading, analysisError, runAnalysis } = useAI()
+  const { analysis, diagnostic, loading, analysisError, runAnalysis } = useAI()
   const { voltageBand } = useActiveProfile(data?.batteryId || data?.battery?.batteryId)
   const [commands, setCommands] = useState({ auto_mode: true })
   const [alerts, setAlerts] = useState([])
@@ -759,7 +759,14 @@ export default function Dashboard() {
 
       {/* Bottom Bento: Gemini AI Insights + Live Alert Center Feed */}
       <div className={styles.grid2}>
-        <AIInsights analysis={analysis} loading={loading} onAnalyze={handleAnalyze} error={analysisError} />
+        <AIInsights
+          analysis={analysis}
+          result={diagnostic}
+          telemetry={live}
+          loading={loading}
+          onAnalyze={handleAnalyze}
+          error={analysisError}
+        />
         <div className={styles.alertsRow}>
           <AlertsList alerts={alerts} loading={alertsLoading} />
         </div>

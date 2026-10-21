@@ -1,24 +1,25 @@
-# Battery Vital — Intelligent Battery Safety & Environmental Monitoring System
+# Battery Vital — Intelligent Battery Safety & Off-Gas Leakage Monitoring System
 
-A comprehensive full-stack battery monitoring and safety dashboard for EV/ESS battery packs with integrated environmental sensing. Built on Next.js (App Router) with Firebase Realtime Database live streaming, MongoDB Atlas persistence, and Gemini AI-driven analysis, predictive alerts, and multi-user collaboration.
+A comprehensive full-stack battery monitoring and safety platform for EV/ESS battery packs with integrated battery enclosure climate and off-gas leak detection. Built on Next.js 14 (App Router) with Firebase Realtime Database live streaming, MongoDB Atlas persistence, and Gemini AI-driven diagnostics, predictive alerts, and multi-user collaboration.
 
 ---
 
 ## 🎯 Features
 
-### 🔋 Battery Monitoring
+### 🔋 Precision Battery Telemetry
 - **Real-time telemetry** via INA219 sensor (Bus Voltage, Shunt Voltage, Load Voltage, Current, Power)
 - **State of Charge (SOC)** estimation and tracking with high precision
 - **Cell-level & pack monitoring** with imbalance detection
 - **Power consumption analytics** and efficiency metrics
 - **Battery health scoring (BHI/SOH)** and degradation tracking with lifespan estimation
 
-### 🌡️ Environmental Monitoring
-- **Temperature & Humidity** tracking (DHT11 sensor) with heat index calculation
-- **Gas leak & smoke detection** (MQ-2: LPG/Smoke, MQ-135: Air Quality/CO₂)
-- **Air Quality Index (AQI)** calculation and hazard categorization
-- **Multi-zone environmental mapping** and thermal correlation analysis
-- **Threshold-based automatic alerts** for early hazard prevention
+### 🛡️ Integrated Battery Enclosure & Off-Gas Leakage Telemetry
+*Note: This is an integrated safety subsystem within the battery enclosure, not a separate weather station.*
+- **Electrolyte leakage & venting detection** (MQ-2: combustible off-gases, hydrogen $H_2$, hydrocarbons; MQ-135: toxic VOC electrolyte solvents like DMC/DEC, acid fumes, CO₂)
+- **Battery compartment thermal & moisture monitoring** (DHT11: enclosure temperature, relative humidity, dew point) to prevent localized hot spots and moisture-induced terminal shorts
+- **Early thermal runaway precursor identification**: detects battery cell venting minutes before irreversible thermal destruction
+- **Multi-sensor thermal-electrical correlation** (Enclosure Temperature vs. Internal Resistance & Load Current)
+- **Automated safety trips** for instant physical hazard prevention
 
 ### 🚨 Smart Safety System
 - **Visual indicators** (Green/Yellow/Red LED hardware & UI status)
@@ -28,11 +29,11 @@ A comprehensive full-stack battery monitoring and safety dashboard for EV/ESS ba
 - **Automatic emergency protocols** and safety locks
 
 ### 🤖 AI Intelligence (Gemini)
-- Real-time safety analysis and instant recommendations
+- Real-time safety analysis grounded strictly in **real sensor values**
+- Immediate identification of battery off-gassing, electrolyte leakage, and thermal drift
 - Predictive maintenance scheduling and replacement forecasting
 - Battery lifespan estimation (30-day, 90-day, 1-year failure probability)
-- Environmental hazard assessment and thermal runaway prevention
-- Pattern recognition for abnormal electrical and ambient behavior
+- Physical pattern recognition for abnormal electrical and ambient enclosure behavior
 
 ### 👥 Multi-User Collaboration & RBAC
 - Role-Based Access Control: **Admin**, **Operator**, and **Viewer**
@@ -43,7 +44,7 @@ A comprehensive full-stack battery monitoring and safety dashboard for EV/ESS ba
 - Historical trend analysis and time-series browsing
 - Comparative performance metrics across charge/discharge cycles
 - Energy efficiency reports and electricity cost calculations
-- Environmental correlation studies (Temperature vs. Internal Resistance/Current)
+- Battery enclosure correlation studies (Enclosure Temp vs. Internal Resistance/Current)
 - Export capabilities (**CSV**, **PDF**, **JSON**)
 
 ---
@@ -118,8 +119,8 @@ Hardware Outputs (ESP32)
 ### Hardware Integration
 - **ESP32** (WiFi/Bluetooth dual-core MCU)
 - **INA219** — High-precision current/voltage sensor (I2C 0x40)
-- **DHT11** — Temperature/Humidity sensor (GPIO4)
-- **MQ-2 / MQ-135** — Gas & air quality sensors (Analog GPIO34 / GPIO35)
+- **DHT11** — Battery compartment temperature & humidity sensor (GPIO4)
+- **MQ-2 / MQ-135** — Integrated battery off-gas venting & electrolyte leakage sensors (Analog GPIO34 / GPIO35)
 - **Visual/Audio Actuators** — LEDs (GPIO14, GPIO26, GPIO27) & Active Buzzer (GPIO25)
 
 ---
@@ -513,12 +514,12 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 - Cell balancing overview and internal resistance calculation
 - Power consumption analytics and remaining runtime estimation
 
-### 🌡️ Environmental Monitor (`/environmental`)
-- DHT11 high-precision Temperature & Humidity tracker with Heat Index and Dew Point
-- MQ-2 Gas & Smoke detector with concentration in PPM
-- MQ-135 Air Quality & CO₂ analyzer with standard AQI rating
-- Multi-sensor ambient correlation graphs (Temperature vs. Battery Load)
-- Environmental threshold violation tracker
+### 🛡️ Battery Enclosure & Off-Gas Leak Monitor (`/environmental`)
+- **Integrated Battery Compartment Monitoring**: Purpose-built to detect harmful battery off-gassing, electrolyte leaks, and cell venting (not a generic weather station).
+- **MQ-2 Combustible Gas & Venting Detector**: Tracks battery outgassing, hydrogen ($H_2$), and smoke in ADC counts and estimated PPM.
+- **MQ-135 Toxic Off-Gas & Solvent Analyzer**: Detects decomposing electrolyte fumes, volatile organic carbonates (DMC, DEC, EMC), and acid gases.
+- **DHT11 Enclosure Climate Sensor**: Monitors internal battery compartment temperature and humidity to prevent moisture condensation and terminal short circuits.
+- **Thermal Runaway Early Warning**: Triggers alarms when concurrent thermal rise and off-gas spikes are detected before fire erupts.
 
 ### 📊 Analytics (`/analytics`)
 - Historical comparison charts & customizable date range queries

@@ -10,10 +10,10 @@ Battery Vital is an industrial-grade, intelligent, real-time battery safety and 
 ### 1.1 Core Product Description
 A full-stack IoT platform bridging ESP32 edge sensor nodes with real-time cloud data pipelines (Firebase Realtime Database), long-term time-series databases (MongoDB Atlas), and LLM-assisted predictive diagnostics (Google Gemini 1.5 Flash/Pro), providing:
 - **Precision Electrical Telemetry**: Live voltage, current, power, shunt voltage, internal resistance, State of Charge (SOC), and State of Health (SOH).
-- **Comprehensive Environmental Station**: Ambient temperature, relative humidity, heat index, dew point, combustible gas/smoke (MQ-2), and Air Quality Index (MQ-135).
+- **Integrated Battery Enclosure & Off-Gas Leakage Station**: Enclosure temperature, relative humidity, heat index, dew point, combustible outgassing/smoke (MQ-2), and toxic electrolyte solvent venting (MQ-135) — purpose-built for battery leak detection, not generic ambient weather.
 - **Deterministic Hardware Safety Actuators**: Autonomous multi-color LED indicators and multi-mode buzzer alarms enforcing safety trip bounds even during network loss.
 - **Role-Based Web Management Portal**: Next.js 14 responsive dashboard with Admin, Operator, and Viewer permission tiers.
-- **AI Diagnostics & Predictive Failure Modeling**: Contextual explanation of telemetry anomalies, risk scoring (0–100), remaining useful life (RUL) trend estimation, and actionable maintenance suggestions.
+- **AI Diagnostics & Predictive Failure Modeling**: Real-value-grounded contextual explanation of electrical and outgassing anomalies, deterministic risk scoring (0–100), remaining useful life (RUL) trend estimation, and actionable maintenance suggestions.
 
 ### 1.2 Key Value Propositions
 1. **Prevent Catastrophic Thermal Runaway**: Multi-stage thermal and combustible gas trip thresholds trigger immediate physical alarms before thermal runaway becomes irreversible.
@@ -100,22 +100,23 @@ A full-stack IoT platform bridging ESP32 edge sensor nodes with real-time cloud 
   - **9V Carbon-Zinc (9.0V Nominal)**: Normal: 6.60V – 9.50V | Caution: 6.00V – 9.60V | Warning: 5.60V – 9.80V | Emergency: <5.40V or >10.0V.
   - **Continuous Overcurrent**: >15.0A.
 
-### 3.2 Integrated Environmental Safety Station
+### 3.2 Integrated Battery Enclosure & Off-Gas Leakage Safety Station
+*Note: This subsystem is an integrated component of the battery pack monitoring hardware, designed specifically to detect electrolyte leakage, cell outgassing, and enclosure climate risks.*
 - **Hardware Sensors**:
-  - **DHT11** (Digital, GPIO 4): Temperature (0°C to 50°C ±2.0°C), Relative Humidity (20% to 80%RH ±5.0%RH).
-  - **MQ-2** (Analog, GPIO 34 / ADC1_CH6): Combustible Gas, LPG, Propane, Methane, Hydrogen, Smoke (300 to 10,000 ppm).
-  - **MQ-135** (Analog, GPIO 35 / ADC1_CH7): Air Quality, Ammonia, Benzene, Alcohol, Smoke, CO₂ (10 to 1,000 ppm).
-- **Derived Environmental Metrics**:
-  - **Heat Index (°C)**: Rothfusz regression model combining temperature and relative humidity.
-  - **Dew Point (°C)**: Magnus-Tetens approximation of condensation threshold.
-  - **Air Quality Index (AQI)**: Standardized 0–500 index mapping calculated from calibrated MQ-135 baseline resistance.
-- **Environmental Alert Thresholds**:
-  - Temperature Caution: >38.0°C.
-  - Temperature Critical: >45.0°C.
+  - **MQ-2** (Analog, GPIO 34 / ADC1_CH6): Dedicated battery venting & combustible off-gas detector. Monitors hydrogen ($H_2$), methane/hydrocarbons, and smoke particles released during early cell casing rupture or separator breakdown (300 to 10,000 ppm).
+  - **MQ-135** (Analog, GPIO 35 / ADC1_CH7): Dedicated battery electrolyte leakage & toxic vapor analyzer. Sensitive to volatile organic carbonates (dimethyl carbonate DMC, diethyl carbonate DEC, ethyl methyl carbonate EMC) evaporating from leaking lithium-ion cells, as well as acid fumes and carbon monoxide ($CO$) (10 to 1,000 ppm).
+  - **DHT11** (Digital, GPIO 4): Battery enclosure internal micro-climate sensor. Measures pack ambient temperature (0°C to 50°C ±2.0°C) and relative humidity (20% to 80%RH ±5.0%RH) to prevent localized heat accumulation and terminal moisture condensation.
+- **Derived Enclosure Safety Metrics**:
+  - **Heat Index (°C)**: Internal enclosure thermal discomfort and thermal dissipation barrier index.
+  - **Dew Point (°C)**: Moisture condensation threshold; alarms when enclosure approaches dew point to prevent terminal shorts.
+  - **Battery Venting & Off-Gas Index (AQI/PPM)**: Normalized hazard index mapping solvent vapor and gas buildup from leaking or venting battery cells.
+- **Battery Off-Gas & Thermal Alert Thresholds**:
+  - Enclosure Temperature Caution: >38.0°C.
+  - Enclosure Temperature Critical: >45.0°C.
   - Thermal Runaway Edge: >55.0°C.
-  - MQ-2 Gas Elevated: >1,500 ADC counts / >500 ppm.
-  - MQ-2 Gas Hazard Trip: >3,000 ADC counts / >800 ppm.
-  - AQI Warning: >150 (Unhealthy for sensitive groups).
+  - MQ-2 Venting Gas Elevated: >1,500 ADC counts / >500 ppm (signals early cell degassing).
+  - MQ-2 Venting Gas Hazard Trip: >3,000 ADC counts / >800 ppm (indicates active cell rupture / outgassing).
+  - MQ-135 Solvent Vapor Warning: >300 ADC counts (suspected electrolyte solvent leakage).
 
 ### 3.3 Autonomous Hardware Safety Actuation
 - **Hardware Actuators**:

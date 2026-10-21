@@ -36,7 +36,7 @@
 
 - **Real-Time Precision Monitoring**: High-accuracy voltage, current, power, shunt drop, temperature, humidity, and gas leak detection.
 - **Deterministic Hardware Safety**: Physics-informed threshold evaluation and hardware actuator safety lockouts — AI interprets data but cannot override hard physical trip bounds.
-- **Multi-Sensor Ambient Sensing**: Integrated environmental safety station measuring heat index, dew point, combustible gas/smoke (MQ-2), and Air Quality Index (MQ-135).
+- **Integrated Battery Enclosure & Off-Gas Leakage Telemetry**: Embedded safety suite tracking battery enclosure climate (DHT11), combustible venting gases (MQ-2), and hazardous electrolyte solvent off-gassing (MQ-135) to intercept thermal runaway before fire occurs.
 - **Multi-User Collaboration & RBAC**: Admin, Operator, and Viewer permissions controlling telemetry visibility, alert management, and remote actuator commands.
 - **Bidirectional Control**: Low-latency remote command pipeline dispatching LED states, buzzer alarm patterns, and auto/manual modes to ESP32 nodes over Firebase RTDB.
 
@@ -103,9 +103,9 @@ Hardware Actuators (ESP32)
 // ── Digital Sensors (DHT11) ──
 #define DHT_PIN             4     // DHT11 Temperature & Humidity
 
-// ── Analog Sensors (Gas & Air Quality) ──
-#define MQ2_PIN             34    // MQ-2 LPG / Smoke Sensor (ADC1_CH6)
-#define MQ135_PIN           35    // MQ-135 Air Quality / CO2 (ADC1_CH7)
+// ── Analog Sensors (Battery Off-Gas & Electrolyte Leakage) ──
+#define MQ2_PIN             34    // MQ-2 Battery Venting / Combustible Gas Sensor (ADC1_CH6)
+#define MQ135_PIN           35    // MQ-135 Electrolyte Solvent / Hazardous Vapor Sensor (ADC1_CH7)
 
 // ── Actuator Outputs ──
 #define BUZZER_PIN          25    // Active Buzzer (Tx Beep & Danger Alarms)
@@ -116,16 +116,12 @@ Hardware Actuators (ESP32)
 
 ### Sensor Specifications
 
-| Sensor | Interface | Measurement | Operating Range | Accuracy / Resolution |
-|--------|-----------|-------------|-----------------|-----------------------|
-| **INA219** | I2C (0x40) | Bus Voltage | 0 – 26 V | ±0.8 mV |
-|            |            | Current | ±3.2 A (Extendable) | ±0.8 mA |
-|            |            | Shunt Voltage | ±320 mV | ±0.01 mV |
-|            |            | Power | 0 – 83 W | Calculated (V × I) |
-| **DHT11** | Digital (GPIO4) | Temperature | 0 – 50 °C | ±2.0 °C |
-|           |                 | Humidity | 20 – 80 %RH | ±5.0 %RH |
-| **MQ-2** | Analog (GPIO34) | LPG & Smoke | 300 – 10,000 ppm | Curve approximated |
-| **MQ-135**| Analog (GPIO35) | Air Quality & CO₂ | 10 – 1,000 ppm | Standard AQI model |
+| Sensor | Interface | Measurement | Operating Range | Function in Battery Vital |
+|--------|-----------|-------------|-----------------|---------------------------|
+| **INA219** | I2C (0x40) | Bus Voltage, Current, Power | 0 – 26 V, ±3.2 A (15A peak) | Pack electrical telemetry & internal resistance |
+| **DHT11** | Digital (GPIO4) | Temperature & Humidity | 0 – 50 °C, 20 – 80 %RH | Enclosure thermal buildup & dew-point condensation prevention |
+| **MQ-2** | Analog (GPIO34) | Battery Off-Gassing & Smoke | 300 – 10,000 ppm | Early detection of cell venting, H₂ & combustible off-gases |
+| **MQ-135**| Analog (GPIO35) | Electrolyte Leak & Fumes | 10 – 1,000 ppm | Detection of leaking volatile organic carbonates (DMC/DEC) & VOCs |
 
 ### LED Status Indicators
 
