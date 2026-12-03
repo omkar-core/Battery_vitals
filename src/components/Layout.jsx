@@ -118,8 +118,8 @@ function LayoutInner({ children, connected, mode, lastSeen, data }) {
           <div className={styles.offlineBanner} role="status">
             <span className={styles.offlineDot} />
             {mode === 'poll'
-              ? 'Backend unreachable — showing last cached state. Retrying automatically...'
-              : 'Device offline / waiting for telemetry. Showing last known reading.'}
+              ? 'Backend unreachable — awaiting real-time ESP32 telemetry. Retrying automatically...'
+              : 'ESP32 offline — waiting for real-time telemetry stream from hardware.'}
           </div>
         )}
 

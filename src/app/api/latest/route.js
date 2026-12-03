@@ -28,12 +28,27 @@ export async function GET(request) {
 
     // Try reading from Firebase Realtime Database first
     let data = await getLatestTelemetry(batteryId)
+    if (data && data.liveVerified === false) {
+      data = null
+    }
 
-    // Fall back to MongoDB if Firebase is empty
+    // Fall back to MongoDB only for recent real-time packets
     if (!data) {
       try {
         const db = await getDB()
-        data = await db.collection('live_data').findOne({ batteryId })
+        const recentCutoff = Date.now() - 30000
+        data = await db.collection('live_data').findOne({
+          batteryId,
+          deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', 'mock_device', 'test_device', null] },
+          isMock: { $ne: true },
+          mock: { $ne: true },
+          synthetic: { $ne: true },
+          source: { $ne: 'mock' },
+          $or: [
+            { timestamp: { $gte: recentCutoff } },
+            { timestamp: { $gte: new Date(recentCutoff) } },
+          ],
+        })
       } catch (dbErr) {
         console.warn('MongoDB fallback query failed in latest GET:', dbErr.message)
       }

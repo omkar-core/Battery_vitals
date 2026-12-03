@@ -11,6 +11,7 @@ import { TelemetryPayloadSchema } from '../../../lib/schemas'
 import { TelemetryNotFoundError } from '../../../lib/errors'
 import { loadEngineConfig, loadEngineConfigForDevice } from '../../../lib/safetyConfig'
 import { buildTelemetryDocument } from '../../../lib/telemetryDocument'
+import { isMockTelemetryPacket } from '../../../lib/esp32'
 
 export const dynamic = 'force-dynamic'
 
@@ -38,16 +39,26 @@ export async function GET(request) {
 
     // 1. Try reading from Firebase Realtime Database
     let data = await getLatestTelemetry(batteryId)
+    if (data && data.liveVerified === false) {
+      data = null
+    }
 
-    // 2. Fall back to MongoDB if Firebase has no telemetry yet
+    // 2. Fall back to MongoDB only for recent real-time packets (<= 30s old)
     if (!data) {
       try {
         const db = await getDB()
+        const recentCutoff = Date.now() - 30000
         data = await db.collection('live_data').findOne({
           batteryId,
-          deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', null] },
+          deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', 'mock_device', 'test_device', null] },
           isMock: { $ne: true },
           mock: { $ne: true },
+          synthetic: { $ne: true },
+          source: { $ne: 'mock' },
+          $or: [
+            { timestamp: { $gte: recentCutoff } },
+            { timestamp: { $gte: new Date(recentCutoff) } },
+          ],
         })
       } catch (dbErr) {
         console.warn('MongoDB lookup fallback failed in telemetry GET:', dbErr.message)
@@ -58,7 +69,12 @@ export async function GET(request) {
       throw new TelemetryNotFoundError(batteryId, 'latest')
     }
 
-    return NextResponse.json(telemetryShape(data), {
+    const shaped = telemetryShape(data)
+    if (!shaped.timestamp || Date.now() - shaped.timestamp > 30000) {
+      throw new TelemetryNotFoundError(batteryId, 'latest')
+    }
+
+    return NextResponse.json(shaped, {
       headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store, max-age=0' },
     })
   } catch (error) {
@@ -79,6 +95,10 @@ export async function POST(request) {
     }
 
     const body = await request.json().catch(() => ({}))
+
+    if (isMockTelemetryPacket(body)) {
+      throw new ValidationError('Mock or synthetic telemetry packets are rejected', 'deviceId')
+    }
 
     // Layer 21: Device Authentication Guard
     const providedToken = request.headers.get('x-device-token') || body.device_token || body.deviceToken

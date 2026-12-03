@@ -41,6 +41,35 @@ const SAFETY_MAP = {
   SENSOR_FAULT: 'SENSOR_FAULT',
 }
 
+const MOCK_DEVICE_IDS = new Set([
+  'ESP32_TEST',
+  'mock_device',
+  'test_device',
+  'device_esp32_001',
+])
+
+export function isMockTelemetryPacket(p) {
+  if (!p || typeof p !== 'object') return false
+  if (p.isMock === true || p.mock === true || p.synthetic === true) return true
+  if (String(p.source || '').toLowerCase() === 'mock') return true
+  if (p.deviceId && MOCK_DEVICE_IDS.has(String(p.deviceId))) return true
+  return false
+}
+
+export function extractEpochMs(p) {
+  if (!p || typeof p !== 'object') return null
+  for (const candidate of [p.ts, p.timestamp, p.receivedAt]) {
+    if (candidate == null || candidate === '') continue
+    const n = Number(candidate)
+    if (Number.isFinite(n) && n > 1e12) return n
+    if (typeof candidate === 'string') {
+      const parsed = new Date(candidate).getTime()
+      if (Number.isFinite(parsed) && parsed > 1e12) return parsed
+    }
+  }
+  return null
+}
+
 function isRawEsp32Packet(p) {
   if (!p || typeof p !== 'object') return false
   // API-shaped / already-normalized documents carry nested objects and metadata.
@@ -80,12 +109,15 @@ function normalizeStringArray(value, fallback) {
 }
 
 export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
+  if (isMockTelemetryPacket(packet)) return null
   if (!isRawEsp32Packet(packet)) return packet
 
   const p = packet
   const rawCurrent = num(p.current)
   const rawPower = num(p.power)
-  const uptimeMs = num(p.timestamp)
+  const rawTimestamp = num(p.timestamp)
+  const uptimeMs =
+    num(p.uptimeMs) ?? (rawTimestamp != null && rawTimestamp <= 1e12 ? rawTimestamp : null)
 
   // INA219 electrical mapping (explicit fields take precedence):
   //   battery terminal V = INA219 bus + shunt
@@ -185,7 +217,8 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
       : null
   const mq2PossibleGases = normalizeStringArray(p.mq2_possible_gases, MQ2_POSSIBLE_GASES)
   const mq135PossibleGases = normalizeStringArray(p.mq135_possible_gases, MQ135_POSSIBLE_GASES)
-  const sensorUpdatedAt = num(p.sensorUpdatedAt) ?? num(p.ts) ?? now
+  const resolvedEpoch = extractEpochMs(p) ?? (now != null && Number.isFinite(Number(now)) && Number(now) > 0 ? Number(now) : null)
+  const sensorUpdatedAt = num(p.sensorUpdatedAt) ?? resolvedEpoch
 
   // Calculate estimated remaining discharge runtime based on circuit load
   const remainingRuntime = calculateRemainingRuntime({
@@ -278,17 +311,24 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     mac: p.mac || null,
     cycles: num(p.cycles),
     energyWh: num(p.energyWh),
-    timestamp: now,
-    receivedAt: new Date(now).toISOString(),
+    timestamp: resolvedEpoch,
+    receivedAt: resolvedEpoch != null ? new Date(resolvedEpoch).toISOString() : null,
     sensorUpdatedAt,
-    ts: now,
+    ts: resolvedEpoch,
     uptimeMs,
     uptime: uptimeMs != null ? Math.floor(uptimeMs / 1000) : null,
     ina_ok: p.ina_ok !== undefined ? !!p.ina_ok : null,
     dht_ok: dhtOkFlag,
     errors: num(p.errors) ?? null,
     telemetrySource: p.telemetrySource || 'ESP32_FIREBASE',
-    freshness: { receivedAt: now, ageMs: 0, stale: false },
+    freshness: (() => {
+      const ageMs = resolvedEpoch != null ? Math.max(0, Date.now() - resolvedEpoch) : null
+      return {
+        receivedAt: resolvedEpoch,
+        ageMs,
+        stale: ageMs == null ? true : ageMs > 30000,
+      }
+    })(),
     gasIndex: {
       mq2: num(p.mq2) ?? mq2Adc,
       mq135: num(p.mq135) ?? mq135Adc,

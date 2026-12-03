@@ -1,18 +1,98 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { db } from '../lib/firebase'
 import { ref, onValue, get, update } from 'firebase/database'
-import { normalizeEsp32Packet } from '../lib/esp32'
+import { normalizeEsp32Packet, isMockTelemetryPacket, extractEpochMs } from '../lib/esp32'
+
+const LIVE_FRESHNESS_MS = 30000
+
+function snapshotSignature(val) {
+  if (!val || typeof val !== 'object') return ''
+  return JSON.stringify([
+    val.timestamp ?? null,
+    val.uptimeMs ?? null,
+    val.batteryVoltage ?? val.voltage ?? null,
+    val.loadSupplyVoltage ?? val.busVoltage ?? null,
+    val.current ?? null,
+    val.temperature ?? null,
+    val.humidity ?? null,
+    val.mq2_adc ?? val.mq2 ?? null,
+    val.mq135_adc ?? val.mq135 ?? null,
+  ])
+}
 
 export function useFirebase(batteryId = 'BAT001') {
   const [data, setData] = useState(null)
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState(null)
+  const initialSnapshotRef = useRef(true)
+  const lastSigRef = useRef(null)
 
   useEffect(() => {
     let unsubscribe = null
     let disposed = false
+    initialSnapshotRef.current = true
+    lastSigRef.current = null
+    setData(null)
+    setConnected(false)
+
+    const processIncoming = (val) => {
+      if (!val || typeof val !== 'object' || isMockTelemetryPacket(val)) {
+        setData(null)
+        setConnected(false)
+        return
+      }
+
+      const sig = snapshotSignature(val)
+      const epochMs = extractEpochMs(val)
+
+      if (epochMs != null) {
+        initialSnapshotRef.current = false
+        lastSigRef.current = sig
+        if (Date.now() - epochMs > LIVE_FRESHNESS_MS) {
+          // Stale snapshot sitting in RTDB; wait for a fresh packet.
+          setData(null)
+          setConnected(false)
+          return
+        }
+        const normalized = normalizeEsp32Packet(val, { now: epochMs })
+        if (!normalized) {
+          setData(null)
+          setConnected(false)
+          return
+        }
+        setData(normalized)
+        setConnected(true)
+        setError(null)
+        return
+      }
+
+      // Raw ESP32 packet carries millis() uptime only: ignore static initial
+      // snapshot until a fresh update is actually pushed by the hardware.
+      if (initialSnapshotRef.current) {
+        initialSnapshotRef.current = false
+        lastSigRef.current = sig
+        setData(null)
+        setConnected(false)
+        return
+      }
+
+      if (sig === lastSigRef.current) {
+        return
+      }
+
+      lastSigRef.current = sig
+      const normalized = normalizeEsp32Packet(val, { now: Date.now() })
+      if (!normalized) {
+        setData(null)
+        setConnected(false)
+        return
+      }
+      setData(normalized)
+      setConnected(true)
+      setError(null)
+    }
 
     try {
       const dataRef = ref(db, `live_data/${batteryId}`)
@@ -20,10 +100,9 @@ export function useFirebase(batteryId = 'BAT001') {
       unsubscribe = onValue(
         dataRef,
         (snapshot) => {
+          if (disposed) return
           if (snapshot.exists()) {
-            setData(normalizeEsp32Packet(snapshot.val()))
-            setConnected(true)
-            setError(null)
+            processIncoming(snapshot.val())
           } else {
             // Check /live_data specifically for batteryId child
             get(ref(db, 'live_data'))
@@ -34,14 +113,7 @@ export function useFirebase(batteryId = 'BAT001') {
                   rootVal && typeof rootVal === 'object' && rootVal[batteryId]
                     ? rootVal[batteryId]
                     : null
-                if (val && typeof val === 'object') {
-                  setData(normalizeEsp32Packet(val))
-                  setConnected(true)
-                  setError(null)
-                } else {
-                  setData(null)
-                  setConnected(false)
-                }
+                processIncoming(val)
               })
               .catch((err) => {
                 console.error('Firebase live_data fallback read error:', err)

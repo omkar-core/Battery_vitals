@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeEsp32Packet } from './esp32'
+import { normalizeEsp32Packet, isMockTelemetryPacket, extractEpochMs } from './esp32'
 import { TelemetryPayloadSchema, LEDControlSchema, BuzzerControlSchema } from './schemas'
 import { validateTelemetry, computeSafety, SAFETY_STATES } from './batterySafety'
 
@@ -89,6 +89,23 @@ describe('ESP32 Firmware Payload Normalization & Compatibility (ESP32_RULES.md Â
     expect(normalized.dht_source).toBe('UNAVAILABLE')
     expect(normalized.temperature).toBeNull()
     expect(normalized.humidity).toBeNull()
+  })
+
+  it('rejects mock/synthetic/test telemetry packets', () => {
+    expect(isMockTelemetryPacket({ ...sampleRawEsp32Packet, isMock: true })).toBe(true)
+    expect(isMockTelemetryPacket({ ...sampleRawEsp32Packet, deviceId: 'ESP32_TEST' })).toBe(true)
+    expect(isMockTelemetryPacket({ ...sampleRawEsp32Packet, source: 'mock' })).toBe(true)
+    expect(normalizeEsp32Packet({ ...sampleRawEsp32Packet, isMock: true })).toBeNull()
+    expect(normalizeEsp32Packet({ ...sampleRawEsp32Packet, deviceId: 'ESP32_TEST' })).toBeNull()
+  })
+
+  it('preserves existing epoch timestamps instead of fabricating current time', () => {
+    const staleEpoch = Date.now() - 120000
+    const normalized = normalizeEsp32Packet({ ...sampleRawEsp32Packet, ts: staleEpoch })
+    expect(extractEpochMs({ timestamp: 128450 })).toBeNull()
+    expect(extractEpochMs({ ts: staleEpoch })).toBe(staleEpoch)
+    expect(normalized.timestamp).toBe(staleEpoch)
+    expect(normalized.freshness.stale).toBe(true)
   })
 })
 

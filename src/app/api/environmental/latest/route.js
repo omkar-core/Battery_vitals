@@ -25,10 +25,25 @@ export async function GET(request) {
     const batteryId = sanitizeString(searchParams.get('batteryId') || 'BAT001', 30)
 
     let latest = await getLatestTelemetry(batteryId)
+    if (latest && latest.liveVerified === false) {
+      latest = null
+    }
     if (!latest) {
       try {
         const db = await getDB()
-        latest = await db.collection('live_data').findOne({ batteryId })
+        const recentCutoff = Date.now() - 30000
+        latest = await db.collection('live_data').findOne({
+          batteryId,
+          deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', 'mock_device', 'test_device', null] },
+          isMock: { $ne: true },
+          mock: { $ne: true },
+          synthetic: { $ne: true },
+          source: { $ne: 'mock' },
+          $or: [
+            { timestamp: { $gte: recentCutoff } },
+            { timestamp: { $gte: new Date(recentCutoff) } },
+          ],
+        })
       } catch (e) {
         console.warn('MongoDB environmental/latest fallback failed:', e.message)
       }

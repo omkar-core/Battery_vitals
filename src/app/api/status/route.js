@@ -27,8 +27,12 @@ export async function GET(request) {
     let latest = null
     try {
       latest = await getLatestTelemetry(batteryId)
-      // A successful Realtime Database read proves the client SDK can reach it.
-      result.firebase.connected = !!(latest || firebaseUrl)
+      if (latest && latest.liveVerified === false) {
+        result.firebase.connected = true
+        latest = null
+      } else {
+        result.firebase.connected = !!(latest || firebaseUrl)
+      }
     } catch (err) {
       result.firebase.connected = false
       result.firebase.error = 'Realtime Database read failed'
@@ -38,7 +42,14 @@ export async function GET(request) {
       const db = await getDB()
       result.mongodb.connected = true
       if (!latest) {
-        latest = await db.collection('live_data').findOne({ batteryId })
+        latest = await db.collection('live_data').findOne({
+          batteryId,
+          deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', 'mock_device', 'test_device', null] },
+          isMock: { $ne: true },
+          mock: { $ne: true },
+          synthetic: { $ne: true },
+          source: { $ne: 'mock' },
+        })
       }
     } catch (err) {
       result.mongodb.connected = false

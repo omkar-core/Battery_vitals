@@ -93,13 +93,23 @@ export async function GET(request) {
     const batteryId = sanitizeString(batteryIdParam, 30)
 
     let data = await getLatestTelemetry(batteryId)
+    if (data && data.liveVerified === false) {
+      data = null
+    }
     if (!data) {
       const db = await getDB()
+      const recentCutoff = Date.now() - 30000
       data = await db.collection('live_data').findOne({
         batteryId,
-        deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', null] },
+        deviceId: { $nin: ['device_esp32_001', 'ESP32_TEST', 'mock_device', 'test_device', null] },
         isMock: { $ne: true },
         mock: { $ne: true },
+        synthetic: { $ne: true },
+        source: { $ne: 'mock' },
+        $or: [
+          { timestamp: { $gte: recentCutoff } },
+          { timestamp: { $gte: new Date(recentCutoff) } },
+        ],
       })
     }
 

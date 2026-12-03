@@ -2,7 +2,61 @@ import 'server-only'
 import { initializeApp, getApps, cert } from 'firebase-admin/app'
 import { getDatabase } from 'firebase-admin/database'
 import { getAuth } from 'firebase-admin/auth'
-import { normalizeEsp32Packet } from './esp32.js'
+import { normalizeEsp32Packet, isMockTelemetryPacket, extractEpochMs } from './esp32.js'
+
+const rtdbFreshnessTracker = new Map()
+
+function rawPacketSignature(val) {
+  if (!val || typeof val !== 'object') return ''
+  return JSON.stringify([
+    val.timestamp ?? null,
+    val.uptimeMs ?? null,
+    val.batteryVoltage ?? val.voltage ?? null,
+    val.loadSupplyVoltage ?? val.busVoltage ?? null,
+    val.current ?? null,
+    val.temperature ?? null,
+    val.humidity ?? null,
+    val.mq2_adc ?? val.mq2 ?? null,
+    val.mq135_adc ?? val.mq135 ?? null,
+  ])
+}
+
+function normalizeLiveRtdbPacket(batteryId, val) {
+  if (!val || typeof val !== 'object') return null
+  if (isMockTelemetryPacket(val)) return null
+
+  const epochMs = extractEpochMs(val)
+  if (epochMs != null) {
+    return normalizeEsp32Packet(val, { now: epochMs })
+  }
+
+  // Raw ESP32 packets carry millis() uptime rather than epoch time.
+  // Require observing an actual change in the RTDB node before marking it live,
+  // so stale/static snapshots left in Firebase are never treated as real-time.
+  const sig = rawPacketSignature(val)
+  const nowMs = Date.now()
+  const prev = rtdbFreshnessTracker.get(batteryId)
+
+  if (!prev) {
+    rtdbFreshnessTracker.set(batteryId, { sig, changedAt: nowMs, liveVerified: false })
+    const unverified = normalizeEsp32Packet(val, { now: null })
+    return unverified ? { ...unverified, liveVerified: false } : null
+  }
+
+  if (prev.sig !== sig) {
+    rtdbFreshnessTracker.set(batteryId, { sig, changedAt: nowMs, liveVerified: true })
+    const live = normalizeEsp32Packet(val, { now: nowMs })
+    return live ? { ...live, liveVerified: true } : null
+  }
+
+  if (prev.liveVerified) {
+    const cachedLive = normalizeEsp32Packet(val, { now: prev.changedAt })
+    return cachedLive ? { ...cachedLive, liveVerified: true } : null
+  }
+
+  const stillStatic = normalizeEsp32Packet(val, { now: null })
+  return stillStatic ? { ...stillStatic, liveVerified: false } : null
+}
 
 function getAdminApp() {
   try {
@@ -63,14 +117,14 @@ export async function getLatestTelemetry(batteryId = 'BAT001') {
     if (snapshot.exists()) {
       const val = snapshot.val()
       if (val && typeof val === 'object') {
-        return normalizeEsp32Packet(val)
+        return normalizeLiveRtdbPacket(batteryId, val)
       }
     }
     const rootSnapshot = await adminDb.ref('live_data').once('value')
     if (rootSnapshot.exists()) {
       const rootVal = rootSnapshot.val()
       if (rootVal && typeof rootVal === 'object' && rootVal[batteryId]) {
-        return normalizeEsp32Packet(rootVal[batteryId])
+        return normalizeLiveRtdbPacket(batteryId, rootVal[batteryId])
       }
     }
     return null

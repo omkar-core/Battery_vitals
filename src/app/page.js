@@ -38,7 +38,7 @@ import styles from '../styles/dashboard.module.css'
 const CIRC = 2 * Math.PI * 82
 
 export default function Dashboard() {
-  const { data, history, connected, mode, error, sendControl } = useRealTimeData()
+  const { data, history, connected, mode, error, isDisconnected: hookDisconnected, sendControl } = useRealTimeData()
   const { analysis, diagnostic, loading, analysisError, runAnalysis } = useAI()
   const { voltageBand } = useActiveProfile(data?.batteryId || data?.battery?.batteryId)
   const [commands, setCommands] = useState({ auto_mode: true })
@@ -123,17 +123,17 @@ export default function Dashboard() {
 
   // Connection State
   const connState = useMemo(() => {
-    if (!connected && !data) return { state: 'CONNECTING', label: 'Connecting to ESP32...', color: '#38BDF8' }
+    if (!connected && !data) return { state: 'CONNECTING', label: 'Awaiting live ESP32...', color: '#38BDF8' }
     return getConnectionState(lastSeen)
   }, [connected, data, lastSeen])
 
   // Deterministic Disconnected / No Battery check
   const isDisconnected = useMemo(() => {
-    if (!connected && !data) return true
+    if (hookDisconnected || !connected || !data) return true
     if (connState.state === 'OFFLINE' || connState.state === 'NO_DATA') return true
     if (data?.voltage != null && Number(data.voltage) <= 0.05 && (data.current == null || Math.abs(Number(data.current)) <= 0.005)) return true
     return false
-  }, [connected, data, connState.state])
+  }, [hookDisconnected, connected, data, connState.state])
 
   const bhi = isDisconnected ? null : live.bhi
   const bhiLocal = bhiStatus(bhi)
@@ -779,7 +779,7 @@ export default function Dashboard() {
         <AIInsights
           analysis={analysis}
           result={diagnostic}
-          telemetry={live}
+          telemetry={isDisconnected ? null : live}
           loading={loading}
           onAnalyze={handleAnalyze}
           error={analysisError}

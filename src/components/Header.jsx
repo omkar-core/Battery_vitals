@@ -79,19 +79,22 @@ export default function Header({
 
   const headerRef = useRef(null)
 
-  // Derived telemetry info
+  // Derived telemetry info (live ESP32 values only — never hardcoded placeholders)
   const battery = useMemo(() => {
     const t = telemetryData || {}
     const b = t.battery || t
+    const hasLive = connected && Boolean(telemetryData)
     return {
       id: t.batteryId || 'BAT001',
-      voltage: b.voltage != null ? Number(b.voltage) : 12.6,
-      current: b.current != null ? Number(b.current) : 0,
-      soc: b.soc != null ? Math.round(Number(b.soc)) : 85,
-      temperature: b.temperature != null ? b.temperature : t.environment?.temperature ?? t.temperature ?? 25.0,
-      safety: b.safety || t.safety || 'SAFE',
+      voltage: hasLive && (b.batteryVoltage ?? b.voltage) != null ? Number(b.batteryVoltage ?? b.voltage) : null,
+      current: hasLive && b.current != null ? Number(b.current) : null,
+      soc: hasLive && b.soc != null ? Math.round(Number(b.soc)) : null,
+      temperature: hasLive
+        ? (b.temperature != null ? b.temperature : t.environment?.temperature ?? t.temperature ?? null)
+        : null,
+      safety: hasLive ? (b.safety || t.safety || 'UNKNOWN') : 'DISCONNECTED',
     }
-  }, [telemetryData])
+  }, [telemetryData, connected])
 
   // Rolling SOC buffer for sparkline
   const socBuffRef = useRef([])
@@ -137,16 +140,16 @@ export default function Header({
         new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       )
 
-      if (Math.abs(battery.current) > 0.05) {
+      if (battery.current != null && battery.soc != null && Math.abs(battery.current) > 0.05) {
         const capacity = 2.6
         const hours =
-          battery.current > 0
-            ? ((100 - battery.soc) / 100) * capacity / battery.current
-            : (battery.soc / 100) * capacity / Math.abs(battery.current)
+          battery.current < -0.05
+            ? ((100 - battery.soc) / 100) * capacity / Math.abs(battery.current)
+            : (battery.soc / 100) * capacity / battery.current
         if (isFinite(hours) && hours > 0) {
           const h = Math.floor(hours)
           const m = Math.floor((hours - h) * 60)
-          setRuntimeText(`${battery.current > 0 ? 'Full in' : 'Empty in'} ${h}h ${m}m`)
+          setRuntimeText(`${battery.current < -0.05 ? 'Full in' : 'Empty in'} ${h}h ${m}m`)
         } else {
           setRuntimeText('')
         }
@@ -493,20 +496,28 @@ export default function Header({
             title="Open Battery Passport"
           >
             <span className={styles.headerBatteryIconBox}>
-              <AnimatedBatteryIcon soc={battery.soc} charging={battery.current > 0.05} size={20} />
+              <AnimatedBatteryIcon
+                soc={battery.soc ?? 0}
+                charging={battery.current != null && battery.current < -0.05}
+                size={20}
+              />
             </span>
             <span className={styles.headerBatteryInfo}>
               <span className={styles.headerBatteryName}>
                 {battery.id}
               </span>
               <span className={styles.headerBatteryMetrics}>
-                <span className={styles.headerVoltage}>{battery.voltage.toFixed(1)}V</span>
+                <span className={styles.headerVoltage}>
+                  {battery.voltage != null ? `${battery.voltage.toFixed(1)}V` : '--V'}
+                </span>
                 <span className={styles.headerMetricSep}>•</span>
                 <span
                   className={styles.headerSoc}
-                  style={{ color: battery.soc < 20 ? '#FF2D55' : '#00E8A0' }}
+                  style={{
+                    color: battery.soc == null ? 'var(--text-muted)' : battery.soc < 20 ? '#FF2D55' : '#00E8A0',
+                  }}
                 >
-                  {battery.soc}%
+                  {battery.soc != null ? `${battery.soc}%` : '--%'}
                 </span>
               </span>
             </span>
