@@ -31,9 +31,13 @@ export default function HistoryChart({ data = [], height = 320, metric = 'voltag
   }
 
   const metricConfig = {
-    voltage: { key: 'voltage', name: 'Voltage (V)', color: '#00E8A0', unit: 'V' },
-    current: { key: 'current', name: 'Current (A)', color: '#38BDF8', unit: 'A' },
-    power: { key: 'power', name: 'Power (W)', color: '#FFB800', unit: 'W' },
+    voltage: { key: 'voltage', name: 'Battery Terminal Voltage (V)', color: '#00E8A0', unit: 'V' },
+    batteryVoltage: { key: 'batteryVoltage', name: 'Battery Terminal Voltage (V)', color: '#00E8A0', unit: 'V' },
+    loadSupplyVoltage: { key: 'loadSupplyVoltage', name: 'Load Supply Voltage at PWM Input (V)', color: '#38BDF8', unit: 'V' },
+    current: { key: 'current', name: 'Battery-to-Load Current (A)', color: '#38BDF8', unit: 'A' },
+    loadCurrent: { key: 'loadCurrent', name: 'Battery-to-Load Current (A)', color: '#38BDF8', unit: 'A' },
+    power: { key: 'power', name: 'Load Input Power (W)', color: '#FFB800', unit: 'W' },
+    loadPower: { key: 'loadPower', name: 'Load Input Power (W)', color: '#FFB800', unit: 'W' },
     soc: { key: 'soc', name: 'State of Charge (%)', color: '#BF5AF2', unit: '%' },
     temperature: { key: 'temperature', name: 'Temperature (°C)', color: '#FF2D55', unit: '°C' },
   }

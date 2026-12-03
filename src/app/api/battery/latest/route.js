@@ -13,7 +13,10 @@ export async function GET(request) {
     const ip = getClientIp(request)
     const rate = checkRateLimit(`battery_latest_${ip}`, 60, 60000)
     if (!rate.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfter || 60) } }
+      )
     }
 
     const { searchParams } = new URL(request.url)
@@ -33,31 +36,76 @@ export async function GET(request) {
     if (!latest) throw new TelemetryNotFoundError(batteryId, 'latest')
 
     const raw = latest?.battery || latest || {}
-    const voltage = raw.voltage != null ? Number(raw.voltage) : null
-    const current = raw.current != null ? Number(raw.current) : null
-    const shuntVoltage = raw.shuntVoltage != null ? Number(raw.shuntVoltage) : null
-    const power =
-      raw.power != null
-        ? Number(raw.power)
-        : voltage != null && current != null
-        ? voltage * Math.abs(current)
-        : null
+    const numberOrNull = (value) => {
+      if (value === null || value === undefined || value === '') return null
+      const n = Number(value)
+      return Number.isFinite(n) ? n : null
+    }
 
-    const direction = current == null ? null : current > 0.05 ? 'CHARGING' : current < -0.05 ? 'DISCHARGING' : 'IDLE'
+    const batteryVoltage = numberOrNull(
+      raw.batteryVoltage ?? latest?.batteryVoltage ?? raw.voltage ?? latest?.voltage
+    )
+    const shuntVoltage_mV = numberOrNull(
+      raw.shuntVoltage_mV ?? latest?.shuntVoltage_mV
+    )
+    const shuntVoltage =
+      numberOrNull(raw.shuntVoltage ?? latest?.shuntVoltage) ??
+      (shuntVoltage_mV != null ? shuntVoltage_mV / 1000 : null)
+    const loadSupplyVoltage =
+      numberOrNull(
+        raw.loadSupplyVoltage ??
+          raw.busVoltage ??
+          raw.loadVoltage ??
+          latest?.loadSupplyVoltage ??
+          latest?.busVoltage ??
+          latest?.loadVoltage
+      ) ??
+      (batteryVoltage != null && shuntVoltage != null
+        ? batteryVoltage - shuntVoltage
+        : null)
+    const current = numberOrNull(raw.current ?? latest?.current)
+    const loadCurrent =
+      numberOrNull(raw.loadCurrent ?? latest?.loadCurrent) ??
+      (current != null ? Math.abs(current) : null)
+    const loadPower =
+      numberOrNull(raw.loadPower ?? latest?.loadPower) ??
+      (loadSupplyVoltage != null && loadCurrent != null
+        ? Math.abs(loadSupplyVoltage * loadCurrent)
+        : null)
+
+    // Positive current is discharge (battery -> PWM load); negative is charge.
+    const direction =
+      current == null
+        ? null
+        : current > 0.05
+          ? 'DISCHARGING'
+          : current < -0.05
+            ? 'CHARGING'
+            : 'IDLE'
 
     return NextResponse.json({
       batteryId,
       timestamp: latest?.timestamp ?? latest?.ts ?? Date.now(),
-      voltage,
+      voltage: batteryVoltage,
+      batteryVoltage,
+      loadSupplyVoltage,
+      loadVoltage: loadSupplyVoltage,
       shuntVoltage,
-      loadVoltage: voltage != null && shuntVoltage != null ? voltage + shuntVoltage : null,
+      shuntVoltage_mV:
+        shuntVoltage_mV ?? (shuntVoltage != null ? shuntVoltage * 1000 : null),
       current,
-      power,
-      soc: raw.soc != null ? Number(raw.soc) : null,
-      soh: raw.soh != null ? Number(raw.soh) : null,
-      bhi: raw.bhi != null ? Number(raw.bhi) : null,
-      safety: raw.safety || null,
+      loadCurrent,
+      power: numberOrNull(raw.power ?? latest?.power) ?? loadPower,
+      loadPower,
+      soc: numberOrNull(raw.soc ?? latest?.soc),
+      soh: numberOrNull(raw.soh ?? latest?.soh),
+      bhi: numberOrNull(raw.bhi ?? latest?.bhi),
+      safety: raw.safety || latest?.safetyState || latest?.safety || null,
       direction,
+      sensorUpdatedAt:
+        latest?.sensorUpdatedAt ?? latest?.environment?.updatedAt ?? null,
+      ina_ok: raw.ina_ok ?? latest?.ina_ok ?? null,
+      freshness: latest?.freshness ?? null,
     })
   } catch (error) {
     return handleError(error, request)

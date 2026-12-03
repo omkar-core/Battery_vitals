@@ -1,17 +1,38 @@
 // src/lib/schemas.js
 import { z } from 'zod';
 
+const DhtSourceSchema = z.enum(['DHT11_LIVE', 'EXTERNAL_REFERENCE', 'UNAVAILABLE'])
+
 export const TelemetryPayloadSchema = z.object({
   deviceId: z.string().min(3).max(10).regex(/^[A-Z0-9_-]+$/),
   timestamp: z.number().int().positive().optional(),
-  voltage: z.number().min(0.5).max(100.0),
-  current: z.number().min(-500.0).max(500.0),
-  temperature: z.number().min(-40.0).max(150.0),
-  humidity: z.number().min(0.0).max(100.0).optional(),
+  voltage: z.number().min(0.5).max(100.0).optional(),
+  batteryVoltage: z.number().min(0.5).max(100.0).optional(),
+  loadSupplyVoltage: z.number().min(0.5).max(100.0).optional(),
+  busVoltage: z.number().min(0.5).max(100.0).optional(),
+  shuntVoltage: z.number().min(-0.32).max(0.32).optional(),
+  shuntVoltage_mV: z.number().min(-320.0).max(320.0).optional(),
+  current: z.number().min(-500.0).max(500.0).optional(),
+  loadCurrent: z.number().min(0.0).max(500.0).optional(),
+  power: z.number().min(-5000.0).max(5000.0).optional(),
+  loadPower: z.number().min(0.0).max(5000.0).optional(),
+  temperature: z.number().min(-40.0).max(150.0).nullable().optional(),
+  humidity: z.number().min(0.0).max(100.0).nullable().optional(),
+  dht_ok: z.boolean().optional(),
+  dht_source: DhtSourceSchema.optional(),
   mq2: z.number().min(0).max(10000).optional(),
+  mq2_adc: z.number().min(0).max(4095).optional(),
+  mq2_ppm: z.number().min(0).max(1000000).nullable().optional(),
+  mq2_calibrated: z.boolean().optional(),
+  mq2_possible_gases: z.array(z.string().min(1).max(40)).max(12).optional(),
   mq135: z.number().min(0).max(10000).optional(),
+  mq135_adc: z.number().min(0).max(4095).optional(),
+  mq135_ppm: z.number().min(0).max(1000000).nullable().optional(),
+  mq135_calibrated: z.boolean().optional(),
+  mq135_possible_gases: z.array(z.string().min(1).max(40)).max(12).optional(),
+  gas_warm: z.boolean().optional(),
   ina_ok: z.boolean().optional(),
-  dht_ok: z.boolean().optional()
+  sensorUpdatedAt: z.number().int().positive().optional(),
 });
 
 export const LEDControlSchema = z.object({

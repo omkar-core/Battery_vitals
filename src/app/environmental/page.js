@@ -162,7 +162,7 @@ function EnvironmentalPageInner() {
           </div>
 
           <div style={{ flex: 1, minHeight: 300 }}>
-            <EnvironmentalChart data={history} height={320} />
+            <EnvironmentalChart data={history} height={320} environmental={environmental} />
           </div>
 
           {/* Environmental Sensor Specs */}

@@ -15,6 +15,7 @@ import EnergyFlow from '../components/EnergyFlow'
 import NeedleGauge from '../components/NeedleGauge'
 import MoodBadge from '../components/MoodBadge'
 import RecentTelemetryFeed from '../components/dashboard/RecentTelemetryFeed'
+import ElectricalMeasurements from '../components/battery/ElectricalMeasurements'
 import SkeletonLoader, { SkeletonMetric, SkeletonChart, SkeletonControl, SkeletonAI } from '../components/SkeletonLoader'
 import { useRealTimeData } from '../hooks/useRealTimeData'
 import { useAI } from '../hooks/useAI'
@@ -231,13 +232,13 @@ export default function Dashboard() {
       ? 'DISCONNECTED'
       : current != null && Math.abs(current) > 0.05
       ? current > 0.05
-        ? 'CHARGING'
-        : 'DISCHARGING'
+        ? 'DISCHARGING'
+        : 'CHARGING'
       : rawOp
 
   const phase = isDisconnected ? null : (data?.battery?.phase ?? data?.phase)
   const ddLock = !isDisconnected && (data?.battery?.ddLock ?? data?.ddLock)
-  const gasWarm = !isDisconnected && (data?.gasIndex?.warm ?? data?.gas?.warm ?? data?.warm)
+  const gasWarm = isDisconnected ? null : (data?.gas_warm ?? data?.gasIndex?.warm ?? data?.gas?.warm ?? data?.warm ?? null)
   const gasWRem = !isDisconnected && (data?.gasIndex?.wRem ?? data?.gas?.wRem ?? data?.wRem)
 
   // Network metrics
@@ -254,6 +255,9 @@ export default function Dashboard() {
   const batterySec = data?.battery || data
   const envSec = data?.environment || data
   const gasSec = data?.gas || data
+  const dhtSource = String(
+    data?.dht_source || envSec?.dht_source || envSec?.source || (data?.dht_ok === false ? 'UNAVAILABLE' : temperature != null ? 'DHT11_LIVE' : 'UNAVAILABLE')
+  ).toUpperCase()
 
   const voltageChip = isDisconnected
     ? 'N_C'
@@ -265,14 +269,22 @@ export default function Dashboard() {
   const currentChip = isDisconnected ? 'N_C' : data?.ina_ok === false ? 'FAULT' : 'OK'
   const tempChip = isDisconnected
     ? 'N_C'
-    : data?.dht_ok === false
+    : dhtSource === 'UNAVAILABLE' || data?.dht_ok === false
     ? 'FAULT'
+    : dhtSource === 'EXTERNAL_REFERENCE'
+    ? 'REF'
     : temperature != null && (temperature < 0 || temperature > 65)
     ? 'RANGE'
     : 'OK'
-  const humChip = isDisconnected ? 'N_C' : data?.dht_ok === false ? 'FAULT' : 'OK'
-  const gasMq2Chip = isDisconnected ? 'N_C' : gasWarm ? 'WARM' : gasSec?.status_mq2 || 'OK'
-  const gasMq135Chip = isDisconnected ? 'N_C' : gasWarm ? 'WARM' : gasSec?.status_mq135 || 'OK'
+  const humChip = isDisconnected
+    ? 'N_C'
+    : dhtSource === 'UNAVAILABLE' || data?.dht_ok === false
+    ? 'FAULT'
+    : dhtSource === 'EXTERNAL_REFERENCE'
+    ? 'REF'
+    : 'OK'
+  const gasMq2Chip = isDisconnected ? 'N_C' : gasWarm === false ? 'WARM' : gasSec?.status_mq2 || 'OK'
+  const gasMq135Chip = isDisconnected ? 'N_C' : gasWarm === false ? 'WARM' : gasSec?.status_mq135 || 'OK'
 
   const bhiOffset = CIRC - (Math.min(100, Math.max(0, bhi ?? 0)) / 100) * CIRC
   const sohOffset = CIRC - (Math.min(100, Math.max(0, soh ?? 0)) / 100) * CIRC
@@ -408,10 +420,10 @@ export default function Dashboard() {
         </div>
       )}
 
-      {gasWarm && (gasWRem > 0 || gasWarm === true) && (
+      {!isDisconnected && gasWarm === false && (
         <div className={styles.mqBanner}>
           <span>🔥</span> MQ-2 / MQ-135 heating coil stabilization in progress (~
-          {gasWRem || '45'}s remaining). Gas ppm calculations are warming up.
+          {gasWRem || '45'}s remaining). Raw ADC is shown; ppm estimates await warm-up &amp; calibration.
         </div>
       )}
 
@@ -553,7 +565,7 @@ export default function Dashboard() {
         <div className={styles.heroSparklineCard}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-tertiary)' }}>
-              Voltage Stream
+              Battery Terminal Voltage
             </span>
             <span style={{ fontSize: 16, fontWeight: 600, fontFamily: 'var(--font-mono)', color: 'var(--state-caution)' }}>
               {formatNumber(voltage)} V
@@ -568,51 +580,56 @@ export default function Dashboard() {
         <EnergyFlow op={op} current={current} power={power} />
       </div>
 
+      {/* Dedicated electrical measurements from the INA219 */}
+      <div style={{ marginBottom: 16 }}>
+        <ElectricalMeasurements battery={isDisconnected ? null : data} />
+      </div>
+
       {/* Row 2: Primary Telemetry Metric Strip (6 equal cols) */}
       <div className={styles.metricStrip6}>
         <MetricCard
-          title="Voltage"
+          title="Battery Terminal Voltage"
           value={formatNumber(voltage)}
           unit="V"
           color="var(--state-caution)"
           icon="⚡"
           chip={voltageChip}
-          subtext={inferred?.inferred ? `${inferred.cellType} (Auto)` : (voltageBand ? `Safe: ${voltageBand}` : 'Auto-detected')}
+          subtext={inferred?.inferred ? `${inferred.cellType} (Auto)` : (voltageBand ? `Safe: ${voltageBand}` : 'INA219 bus + shunt')}
         />
         <MetricCard
-          title="Current"
+          title="Battery-to-Load Current"
           value={current != null ? (Math.abs(current) < 0.1 && current !== 0 ? current.toFixed(3) : formatNumber(current, 2)) : '--'}
           unit="A"
           color={current < 0 ? 'var(--state-critical)' : 'var(--state-safe)'}
           icon="🔌"
           chip={currentChip}
-          subtext={current != null ? `${(current * 1000).toFixed(1)} mA (${Math.abs(current) < 0.001 ? 'Idle' : current > 0 ? 'Discharging' : 'Discharging'})` : 'Awaiting sensor'}
+          subtext={current != null ? `${(current * 1000).toFixed(1)} mA (${Math.abs(current) < 0.05 ? 'Idle' : current > 0 ? 'Discharging' : 'Charging'})` : 'Awaiting sensor'}
         />
         <MetricCard
-          title="Power"
+          title="Load Input Power"
           value={power != null ? (Math.abs(power) < 0.1 && power !== 0 ? power.toFixed(3) : formatNumber(power, 2)) : '--'}
           unit="W"
           color="var(--state-info)"
           icon="💡"
-          subtext={power != null ? `${(power * 1000).toFixed(1)} mW (Instantaneous)` : '--'}
+          subtext={power != null ? `${(power * 1000).toFixed(1)} mW (At PWM input)` : '--'}
         />
         <MetricCard
           title="Temperature"
-          value={formatNumber(temperature, 1)}
+          value={dhtSource === 'UNAVAILABLE' ? '--' : formatNumber(temperature, 1)}
           unit="°C"
           color="var(--state-critical)"
           icon="🌡️"
           chip={tempChip}
-          subtext="Ambient (DHT)"
+          subtext={dhtSource === 'DHT11_LIVE' ? 'DHT11 Live' : dhtSource === 'EXTERNAL_REFERENCE' ? 'External Weather Ref' : 'Unavailable'}
         />
         <MetricCard
           title="Humidity"
-          value={formatNumber(humidity, 1)}
-          unit="%"
+          value={dhtSource === 'UNAVAILABLE' ? '--' : formatNumber(humidity, 1)}
+          unit="%RH"
           color="var(--state-safe)"
           icon="💧"
           chip={humChip}
-          subtext="Ambient RH"
+          subtext={dhtSource === 'DHT11_LIVE' ? 'DHT11 Live' : dhtSource === 'EXTERNAL_REFERENCE' ? 'External Weather Ref' : 'Unavailable'}
         />
         <MetricCard
           title="SOC (Charge)"

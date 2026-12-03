@@ -10,31 +10,34 @@ const METRIC_CONFIGS = {
     label: 'Overview',
     icon: '📊',
     series: [
-      { key: 'voltage', name: 'Voltage (V)', color: '#00E8A0', unit: 'V' },
+      { key: 'voltage', name: 'Battery Terminal Voltage (V)', color: '#00E8A0', unit: 'V' },
       { key: 'temperature', name: 'Temp (°C)', color: '#FF6B35', unit: '°C' },
       { key: 'soc', name: 'SOC (%)', color: '#00BFFF', unit: '%' },
     ],
   },
   voltage: {
-    label: 'Voltage',
+    label: 'Voltages',
     icon: '⚡',
-    series: [{ key: 'voltage', name: 'Voltage (V)', color: '#00E8A0', unit: 'V' }],
+    series: [
+      { key: 'voltage', name: 'Battery Terminal Voltage (V)', color: '#00E8A0', unit: 'V' },
+      { key: 'loadSupplyVoltage', name: 'Load Supply Voltage at PWM Input (V)', color: '#38BDF8', unit: 'V' },
+    ],
   },
   current: {
     label: 'Current Flow',
     icon: '🔌',
-    series: [{ key: 'current', name: 'Current (A)', color: '#38BDF8', unit: 'A' }],
+    series: [{ key: 'current', name: 'Battery-to-Load Current (A)', color: '#38BDF8', unit: 'A' }],
   },
   power: {
     label: 'Power',
     icon: '💡',
-    series: [{ key: 'power', name: 'Power (W)', color: '#FFD60A', unit: 'W' }],
+    series: [{ key: 'power', name: 'Load Input Power (W)', color: '#FFD60A', unit: 'W' }],
   },
   temperature: {
     label: 'Temperature',
     icon: '🌡️',
     series: [
-      { key: 'temperature', name: 'Cell Temp (°C)', color: '#FF6B35', unit: '°C' },
+      { key: 'temperature', name: 'Temp (°C)', color: '#FF6B35', unit: '°C' },
       { key: 'humidity', name: 'Humidity (%RH)', color: '#38BDF8', unit: '%' },
     ],
   },
@@ -50,8 +53,8 @@ const METRIC_CONFIGS = {
     label: 'Gas (MQ2/135)',
     icon: '💨',
     series: [
-      { key: 'mq2', name: 'MQ-2 Gas (ADC)', color: '#FF6B35', unit: 'ADC' },
-      { key: 'mq135', name: 'MQ-135 (ADC)', color: '#A78BFA', unit: 'ADC' },
+      { key: 'mq2', name: 'MQ-2 Raw (ADC)', color: '#FF6B35', unit: 'ADC' },
+      { key: 'mq135', name: 'MQ-135 Raw (ADC)', color: '#A78BFA', unit: 'ADC' },
     ],
   },
 }
@@ -62,19 +65,29 @@ export default function LiveChart({ data = [], height = 260 }) {
   const chartData = useMemo(() => {
     if (!Array.isArray(data) || data.length === 0) return []
     return data.map((d) => {
-      const v = d.voltage != null ? Number(d.voltage) : null
+      const vRaw = d.batteryVoltage ?? d.battery?.batteryVoltage ?? d.voltage ?? d.battery?.voltage
+      const v = vRaw != null ? Number(vRaw) : null
+      const loadVRaw = d.loadSupplyVoltage ?? d.battery?.loadSupplyVoltage ?? d.busVoltage ?? d.battery?.busVoltage ?? d.loadVoltage
+      const loadV = loadVRaw != null ? Number(loadVRaw) : null
       const cur = d.current != null ? Number(d.current) : (d.battery?.current != null ? Number(d.battery.current) : null)
-      const p = d.power != null ? Number(d.power) : (v != null && cur != null ? v * cur : null)
-      const t = d.temperature != null ? Number(d.temperature) : null
-      const h = d.humidity != null ? Number(d.humidity) : null
+      const pRaw = d.loadPower ?? d.battery?.loadPower ?? d.power ?? d.battery?.power
+      const p = pRaw != null ? Number(pRaw) : (loadV != null && cur != null ? Math.abs(loadV * cur) : (v != null && cur != null ? v * cur : null))
+      const dhtUnavailable = d.dht_source === 'UNAVAILABLE' || d.environment?.dht_source === 'UNAVAILABLE' || d.dht_ok === false
+      const tRaw = dhtUnavailable ? null : (d.temperature ?? d.environment?.temperature)
+      const hRaw = dhtUnavailable ? null : (d.humidity ?? d.environment?.humidity)
+      const t = tRaw != null ? Number(tRaw) : null
+      const h = hRaw != null ? Number(hRaw) : null
       const s = d.soc != null ? Number(d.soc) : null
       const bhi = d.bhi != null ? Number(d.bhi) : null
-      const mq2 = d.mq2 != null ? Number(d.mq2) : (d.gasIndex?.mq2 != null ? Number(d.gasIndex.mq2) : (d.gas?.index_mq2 != null ? Number(d.gas.index_mq2) : null))
-      const mq135 = d.mq135 != null ? Number(d.mq135) : (d.gasIndex?.mq135 != null ? Number(d.gasIndex.mq135) : (d.gas?.index_mq135 != null ? Number(d.gas.index_mq135) : null))
+      const mq2Raw = d.mq2_adc ?? d.gasIndex?.mq2_adc ?? d.gas?.mq2_adc ?? d.mq2 ?? d.gasIndex?.mq2 ?? d.gas?.index_mq2
+      const mq135Raw = d.mq135_adc ?? d.gasIndex?.mq135_adc ?? d.gas?.mq135_adc ?? d.mq135 ?? d.gasIndex?.mq135 ?? d.gas?.index_mq135
+      const mq2 = mq2Raw != null ? Number(mq2Raw) : null
+      const mq135 = mq135Raw != null ? Number(mq135Raw) : null
 
       return {
         timeLabel: d.time ? format(new Date(d.time), 'HH:mm:ss') : '',
         voltage: v != null ? Number(v.toFixed(2)) : undefined,
+        loadSupplyVoltage: loadV != null ? Number(loadV.toFixed(2)) : undefined,
         current: cur != null ? Number(cur.toFixed(4)) : undefined,
         power: p != null ? Number(p.toFixed(3)) : undefined,
         temperature: t != null ? Number(t.toFixed(1)) : undefined,

@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server'
 import { getDB } from '../../../lib/mongodb'
 import { getLatestTelemetry, updateLatestTelemetry } from '../../../lib/firebaseAdmin'
 import { checkRateLimit, getClientIp } from '../../../lib/rateLimit'
-import { sanitizeString, sanitizeNumber } from '../../../lib/security'
+import { sanitizeString } from '../../../lib/security'
 import { handleError } from '../../../lib/errorHandler'
 import { requirePermission } from '../../../lib/auth'
 import { PERMISSIONS } from '../../../lib/permissions'
+import { validateTelemetry, computeSafety } from '../../../lib/batterySafety'
+import { loadEngineConfig, loadEngineConfigForDevice } from '../../../lib/safetyConfig'
+import { buildTelemetryDocument } from '../../../lib/telemetryDocument'
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204 })
@@ -17,7 +20,10 @@ export async function POST(request) {
     const ip = getClientIp(request)
     const rateCheck = checkRateLimit(`data_post_${ip}`, 120, 60000)
     if (!rateCheck.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.retryAfter || 60) } }
+      )
     }
 
     const d = await request.json().catch(() => ({}))
@@ -26,51 +32,20 @@ export async function POST(request) {
     }
     const batteryId = sanitizeString(d.batteryId, 30)
     const now = new Date()
+    const document = buildTelemetryDocument(d, { batteryId, now })
 
-    const safetyMap = { SAFE: 'SAFE', CAUTION: 'CAUTION', WARNING: 'WARNING', CRITICAL: 'CRITICAL', SENSOR_FAULT: 'SAFE', EMERGENCY: 'EMERGENCY' }
-    const safety = d.state ? safetyMap[String(d.state).toUpperCase()] || 'SAFE' : null
-
-    const document = {
-      batteryId,
-      deviceId: sanitizeString(d.deviceId || 'BV001', 30),
-      voltage: sanitizeNumber(d.voltage, 0, 100),
-      current: sanitizeNumber(d.current != null ? (Math.abs(d.current) > 30 ? d.current / 1000 : d.current) : null, -500, 500),
-      power: sanitizeNumber(d.power != null ? (Math.abs(d.power) > 200 ? d.power / 1000 : d.power) : null, -5000, 5000),
-      soc: sanitizeNumber(d.soc, 0, 100),
-      soh: (d.soh_valid === true || (d.soh_valid !== false && sanitizeNumber(d.resistance, 0, 1000) > 0)) ? sanitizeNumber(d.soh, 0, 100) : null,
-      temperature: sanitizeNumber(d.temperature, -40, 150),
-      humidity: sanitizeNumber(d.humidity, 0, 100),
-      gasIndex: {
-        mq2: sanitizeNumber(d.mq2, 0, 10000),
-        mq135: sanitizeNumber(d.mq135, 0, 10000),
-        warm: d.warm != null ? Boolean(d.warm) : null,
-      },
-      safety,
-      bhi: sanitizeNumber(d.bhi, 0, 100),
-      opDirection: sanitizeString((d.op || d.opDirection || '').toUpperCase(), 20),
-      resistance: sanitizeNumber(d.resistance, 0, 1000),
-      profile: sanitizeString(d.profile, 20),
-      outputs: {
-        auto: d.auto_mode != null ? Boolean(d.auto_mode) : null,
-        red: d.red_led != null ? Boolean(d.red_led) : null,
-        yellow: d.yellow_led != null ? Boolean(d.yellow_led) : null,
-        green: d.green_led != null ? Boolean(d.green_led) : null,
-        buzzer: d.buzzer != null ? Boolean(d.buzzer) : null,
-      },
-      network: {
-        rssi: sanitizeNumber(d.wifi_rssi, -150, 0),
-        heap: sanitizeNumber(d.free_heap, 0, 10000000),
-      },
-      firmware: sanitizeString(d.firmware, 20),
-      uptime: sanitizeNumber(d.uptime, 0, 100000000),
-      dV_dt: sanitizeNumber(d.dV_dt, -60, 60),
-      dT_dt: sanitizeNumber(d.dT_dt, -60, 60),
-      mq2_rise: sanitizeNumber(d.mq2_rise, -20000, 20000),
-      energyWh: sanitizeNumber(d.energyWh, 0, 1000000),
-      cycles: sanitizeNumber(d.cycles, 0, 100000),
-      errors: sanitizeNumber(d.errors, 0, 4294967295),
-      timestamp: now.getTime(),
-      receivedAt: now.toISOString(),
+    // The persistence gateway must never store a frame the deterministic engine
+    // has not validated. Safety truth is computed once here and reused by every
+    // downstream consumer (live dashboard, history, alerts, AI diagnostics).
+    const { clean, issues } = validateTelemetry(document)
+    const safety = computeSafety(clean, await loadEngineConfigForDevice(batteryId).catch(() => loadEngineConfig()))
+    document.safetyState = safety.state
+    document.riskScore = safety.score
+    document.safetyViolations = safety.violations.map((v) => v.rule?.code).filter(Boolean)
+    if (issues.some((i) => i.code !== 'ok')) {
+      document.validationIssues = issues
+        .filter((i) => i.code !== 'ok')
+        .map((i) => ({ field: i.field, code: i.code }))
     }
 
     // 1. Write to Firebase Realtime Database
@@ -104,7 +79,10 @@ export async function GET(request) {
     const ip = getClientIp(request)
     const rateCheck = checkRateLimit(`data_get_${ip}`, 120, 60000)
     if (!rateCheck.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.retryAfter || 60) } }
+      )
     }
 
     const { searchParams } = new URL(request.url)
@@ -132,34 +110,235 @@ export async function GET(request) {
   }
 }
 
-export function telemetryShape(d) {
-  const op = (d.opDirection || '').toLowerCase()
+function firstNumber(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined || value === '') continue
+    const n = Number(value)
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
+function firstEpoch(...values) {
+  for (const value of values) {
+    if (value === null || value === undefined || value === '') continue
+    const numeric = Number(value)
+    if (Number.isFinite(numeric) && numeric > 0) return numeric
+    const parsed = new Date(value).getTime()
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function firstArray(value, fallback) {
+  if (!Array.isArray(value)) return fallback
+  const items = value
+    .filter((item) => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+  return items.length > 0 ? items : fallback
+}
+
+export function telemetryShape(d = {}) {
+  const b = d.battery && typeof d.battery === 'object' ? d.battery : d
+  const env = d.environment || d.environmental || {}
+  const gas = d.gasIndex || d.gas || {}
+  const op = String(d.opDirection || b.op || '').toLowerCase()
+
+  const batteryVoltage = firstNumber(b.batteryVoltage, b.voltage, d.batteryVoltage, d.voltage)
+  const shuntVoltage_mV = firstNumber(
+    b.shuntVoltage_mV,
+    d.shuntVoltage_mV,
+    gas.shuntVoltage_mV
+  )
+  const shuntVoltage =
+    firstNumber(b.shuntVoltage, d.shuntVoltage) ??
+    (shuntVoltage_mV != null ? shuntVoltage_mV / 1000 : null)
+  const loadSupplyVoltage =
+    firstNumber(
+      b.loadSupplyVoltage,
+      b.busVoltage,
+      b.loadVoltage,
+      d.loadSupplyVoltage,
+      d.busVoltage,
+      d.loadVoltage
+    ) ??
+    (batteryVoltage != null && shuntVoltage != null
+      ? batteryVoltage - shuntVoltage
+      : null)
+  const current = firstNumber(b.current, d.current)
+  const loadCurrent =
+    firstNumber(b.loadCurrent, d.loadCurrent) ??
+    (current != null ? Math.abs(current) : null)
+  const loadPower =
+    firstNumber(b.loadPower, d.loadPower) ??
+    (loadSupplyVoltage != null && loadCurrent != null
+      ? Math.abs(loadSupplyVoltage * loadCurrent)
+      : null)
+  const power = firstNumber(b.power, d.power) ?? loadPower
+
+  const mq2Adc = firstNumber(
+    gas.mq2_adc,
+    d.mq2_adc,
+    gas.raw_mq2,
+    gas.index_mq2 != null && Number(gas.index_mq2) <= 4095 ? gas.index_mq2 : null,
+    d.mq2 != null && Number(d.mq2) <= 4095 ? d.mq2 : null
+  )
+  const mq135Adc = firstNumber(
+    gas.mq135_adc,
+    d.mq135_adc,
+    gas.raw_mq135,
+    gas.index_mq135 != null && Number(gas.index_mq135) <= 4095 ? gas.index_mq135 : null,
+    d.mq135 != null && Number(d.mq135) <= 4095 ? d.mq135 : null
+  )
+  const mq2 = firstNumber(gas.index_mq2, d.mq2, mq2Adc)
+  const mq135 = firstNumber(gas.index_mq135, d.mq135, mq135Adc)
+  const gasWarm =
+    typeof gas.warm === 'boolean'
+      ? gas.warm
+      : typeof d.gas_warm === 'boolean'
+        ? d.gas_warm
+        : null
+  const mq2Calibrated =
+    typeof gas.mq2_calibrated === 'boolean'
+      ? gas.mq2_calibrated
+      : typeof d.mq2_calibrated === 'boolean'
+        ? d.mq2_calibrated
+        : false
+  const mq135Calibrated =
+    typeof gas.mq135_calibrated === 'boolean'
+      ? gas.mq135_calibrated
+      : typeof d.mq135_calibrated === 'boolean'
+        ? d.mq135_calibrated
+        : false
+  const mq2Ppm =
+    mq2Calibrated && gasWarm !== false
+      ? firstNumber(gas.mq2_ppm, d.mq2_ppm)
+      : null
+  const mq135Ppm =
+    mq135Calibrated && gasWarm !== false
+      ? firstNumber(gas.mq135_ppm, d.mq135_ppm)
+      : null
+
+  const rawSource = String(
+    env.dht_source || env.source || d.dht_source || d.dhtSource || ''
+  ).toUpperCase()
+  const temperature = firstNumber(env.temperature, d.temperature)
+  const humidity = firstNumber(env.humidity, d.humidity)
+  const dhtSource =
+    rawSource === 'EXTERNAL_REFERENCE' || rawSource === 'UNAVAILABLE'
+      ? rawSource
+      : rawSource === 'DHT11_LIVE' || (temperature != null && humidity != null && d.dht_ok !== false)
+        ? 'DHT11_LIVE'
+        : 'UNAVAILABLE'
+  const sensorUpdatedAt = firstEpoch(
+    env.updatedAt,
+    env.sensorUpdatedAt,
+    d.sensorUpdatedAt,
+    d.timestamp,
+    d.ts
+  )
+  const timestamp = firstEpoch(d.timestamp, d.ts, d.receivedAt)
+  const ageMs = sensorUpdatedAt != null ? Math.max(0, Date.now() - sensorUpdatedAt) : null
+  const stale =
+    typeof d.freshness?.stale === 'boolean'
+      ? d.freshness.stale
+      : ageMs != null
+        ? ageMs > 60000
+        : true
+  const gasStatus =
+    gasWarm === false
+      ? 'WARMING'
+      : mq2Adc == null
+        ? 'UNAVAILABLE'
+        : mq2Adc > 3000
+          ? 'HIGH'
+          : mq2Adc > 1500
+            ? 'ELEVATED'
+            : 'NORMAL'
+
   return {
     gas: {
-      index_mq2: d.gasIndex?.mq2 ?? d.mq2,
-      status_mq2: d.gasIndex?.mq2 != null ? (d.safety === 'SAFE' ? 'Normal' : 'Elevated') : null,
-      index_mq135: d.gasIndex?.mq135 ?? d.mq135,
-      warm: d.gasIndex?.warm ?? false,
+      index_mq2: mq2,
+      mq2_adc: mq2Adc,
+      mq2_ppm: mq2Ppm,
+      mq2_calibrated: mq2Calibrated,
+      mq2_possible_gases: firstArray(
+        gas.mq2_possible_gases || d.mq2_possible_gases,
+        ['LPG', 'propane', 'methane', 'hydrogen', 'smoke']
+      ),
+      status_mq2: gasStatus,
+      index_mq135: mq135,
+      mq135_adc: mq135Adc,
+      mq135_ppm: mq135Ppm,
+      mq135_calibrated: mq135Calibrated,
+      mq135_possible_gases: firstArray(
+        gas.mq135_possible_gases || d.mq135_possible_gases,
+        ['ammonia', 'benzene', 'alcohol', 'smoke', 'CO2-related air-quality changes']
+      ),
+      warm: gasWarm,
     },
-    environment: { temperature: d.temperature, humidity: d.humidity },
+    environment: {
+      temperature: dhtSource === 'UNAVAILABLE' ? null : temperature,
+      humidity: dhtSource === 'UNAVAILABLE' ? null : humidity,
+      dht_source: dhtSource,
+      source: dhtSource,
+      dht_ok: d.dht_ok !== false && dhtSource === 'DHT11_LIVE',
+      updatedAt: sensorUpdatedAt,
+      sensorUpdatedAt,
+    },
     battery: {
-      voltage: d.voltage, current: d.current, power: d.power,
-      soc: d.soc, soh: d.soh, safety: d.safety, op,
-      resistance: d.resistance, profile: d.profile, phase: d.phase,
-      cycles: d.cycles, chemistry: d.chemistry, energyWh: d.energyWh,
+      voltage: batteryVoltage,
+      batteryVoltage,
+      loadSupplyVoltage,
+      busVoltage: loadSupplyVoltage,
+      loadVoltage: loadSupplyVoltage,
+      shuntVoltage,
+      shuntVoltage_mV:
+        shuntVoltage_mV ?? (shuntVoltage != null ? shuntVoltage * 1000 : null),
+      current,
+      loadCurrent,
+      power,
+      loadPower,
+      soc: firstNumber(b.soc, d.soc),
+      soh: firstNumber(b.soh, d.soh),
+      safety: d.safetyState || d.safety || b.safety || null,
+      op,
+      resistance: firstNumber(b.resistance, d.resistance),
+      profile: d.profile || b.profile,
+      phase: d.phase,
+      cycles: firstNumber(b.cycles, d.cycles),
+      chemistry: d.chemistry,
+      energyWh: firstNumber(b.energyWh, d.energyWh),
+      ina_ok: typeof d.ina_ok === 'boolean' ? d.ina_ok : b.ina_ok,
+      dht_ok: d.dht_ok !== false && dhtSource === 'DHT11_LIVE',
+      dht_source: dhtSource,
+      sensorUpdatedAt,
     },
-    risk: { bhi: d.bhi },
+    risk: { bhi: firstNumber(d.bhi, b.bhi) },
     network: d.network || {},
     outputs: d.outputs || {},
     firmware: d.firmware || d.mac || '--',
     uptime: d.uptime || '--',
     errors: d.errors ?? '--',
     mac: d.mac || '--',
-    dV_dt: d.dV_dt ?? d.battery?.dV_dt ?? null,
-    dT_dt: d.dT_dt ?? d.battery?.dT_dt ?? null,
+    dV_dt: d.dV_dt ?? b.dV_dt ?? null,
+    dT_dt: d.dT_dt ?? b.dT_dt ?? null,
     dataLoss: d.network?.packetLoss ?? d.dataLoss ?? '--',
     cpu: d.cpu,
     temp: d.temp,
-    ts: d.timestamp ? new Date(d.timestamp).getTime() : (d.ts ?? null),
+    batteryVoltage,
+    loadSupplyVoltage,
+    loadCurrent,
+    loadPower,
+    shuntVoltage_mV:
+      shuntVoltage_mV ?? (shuntVoltage != null ? shuntVoltage * 1000 : null),
+    dht_source: dhtSource,
+    sensorUpdatedAt,
+    timestamp,
+    receivedAt: d.receivedAt || null,
+    freshness: { receivedAt: sensorUpdatedAt, ageMs, stale },
+    ts: timestamp,
   }
 }

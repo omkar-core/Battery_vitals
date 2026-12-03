@@ -25,6 +25,8 @@
 #define FIREBASE_AUTH       "YOUR_FIREBASE_DATABASE_SECRET_OR_API_KEY"
 
 // ── I2C Sensor Pins (INA219) ──
+// Wiring: Battery(+) -> INA219 VIN+; INA219 VIN- -> PWM IN+; Battery(-) -> PWM IN-/GND.
+// INA219 logic: 3.3V, SDA GPIO21, SCL GPIO22. Shunt is on battery-positive path ONLY.
 #define SDA_PIN             21       // I2C Data (4.7k pull-up to 3V3)
 #define SCL_PIN             22       // I2C Clock (4.7k pull-up to 3V3)
 #define INA219_I2C_ADDR     0x40
@@ -37,6 +39,16 @@
 #define MQ2_PIN             34       // MQ-2 LPG / Smoke Sensor (ADC1_CH6)
 #define MQ135_PIN           35       // MQ-135 Air Quality / CO2 Sensor (ADC1_CH7)
 #define GAS_SAMPLES         10       // Rolling-average window per ESP32_RULES §7.4
+
+// ── MQ calibration (R0 in clean air; set after warm-up/calibration) ──
+// ppm is published only when MQ*_CALIBRATED is true. Raw ADC is always published.
+#define MQ2_R0              10.0f    // kOhm, clean-air baseline (calibrate in field)
+#define MQ135_R0            10.0f    // kOhm, clean-air baseline (calibrate in field)
+#define MQ2_CALIBRATED      0        // 1 after known-concentration calibration
+#define MQ135_CALIBRATED    0        // 1 after known-concentration calibration
+#define ADC_MAX             4095.0f
+#define ADC_VREF            3.3f
+#define MQ_LOAD_RES_KOHM    10.0f    // Typical MQ module load resistor; verify board value
 
 // ── Hardware Actuator Outputs ──
 #define BUZZER_PIN          25       // Active Buzzer

@@ -12,6 +12,9 @@
 
 import { inferBatteryProfile, calculateAutoSOC, getBatteryProfile } from './batteryProfiles'
 import { calculateRemainingRuntime } from './rulModel'
+import { MQ2_POSSIBLE_GASES, MQ135_POSSIBLE_GASES } from './gasSensors'
+
+export { MQ2_POSSIBLE_GASES, MQ135_POSSIBLE_GASES } from './gasSensors'
 
 const NUMBER_FIELDS = [
   'voltage',
@@ -40,9 +43,12 @@ const SAFETY_MAP = {
 
 function isRawEsp32Packet(p) {
   if (!p || typeof p !== 'object') return false
-  // API-shaped documents carry nested battery/gas objects and have no raw markers
+  // API-shaped / already-normalized documents carry nested objects and metadata.
   if (p.battery && typeof p.battery === 'object') return false
   if (p.gasIndex && typeof p.gasIndex === 'object') return false
+  if (p.gas && typeof p.gas === 'object') return false
+  if (p.environment && typeof p.environment === 'object') return false
+  if (p.receivedAt || p.freshness || p.sensorUpdatedAt) return false
   // Raw ESP32 packets always carry these firmware fields
   return (
     p.state !== undefined ||
@@ -63,6 +69,16 @@ function mapState(s) {
   return SAFETY_MAP[key] || null
 }
 
+function normalizeStringArray(value, fallback) {
+  if (!Array.isArray(value)) return fallback
+  const items = value
+    .filter((v) => typeof v === 'string')
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+  return items.length > 0 ? items : fallback
+}
+
 export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   if (!isRawEsp32Packet(packet)) return packet
 
@@ -70,7 +86,23 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   const rawCurrent = num(p.current)
   const rawPower = num(p.power)
   const uptimeMs = num(p.timestamp)
-  const voltage = num(p.voltage)
+
+  // INA219 electrical mapping (explicit fields take precedence):
+  //   battery terminal V = INA219 bus + shunt
+  //   PWM load supply V  = INA219 bus (controller IN+)
+  // `voltage` stays the battery-terminal alias for backward compatibility.
+  const shuntVoltage =
+    num(p.shuntVoltage) ?? (num(p.shuntVoltage_mV) != null ? num(p.shuntVoltage_mV) / 1000 : null)
+  const shuntVoltage_mV =
+    num(p.shuntVoltage_mV) ?? (shuntVoltage != null ? shuntVoltage * 1000 : null)
+  const batteryVoltage = num(p.batteryVoltage) ?? num(p.voltage)
+  const loadSupplyVoltage =
+    num(p.loadSupplyVoltage) ??
+    num(p.busVoltage) ??
+    (batteryVoltage != null && shuntVoltage != null
+      ? batteryVoltage - shuntVoltage
+      : batteryVoltage)
+  const voltage = batteryVoltage
 
   // Auto-infer battery profile and chemistry from terminal voltage
   const inferred = inferBatteryProfile(voltage)
@@ -95,13 +127,65 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   const soc = (rawSoc != null && rawSoc > 0 && rawSoc <= 100) ? rawSoc : (autoSocObj.soc ?? rawSoc)
 
   const bhi = num(p.bhi)
-  const temperature = num(p.temperature)
-  const humidity = num(p.humidity)
+  const sensorTemperature = num(p.temperature)
+  const sensorHumidity = num(p.humidity)
+  const dhtOkFlag = p.dht_ok !== undefined ? !!p.dht_ok : null
+  const rawDhtSource = String(p.dht_source || p.dhtSource || '').toUpperCase()
+  const validTemperature = sensorTemperature != null && sensorTemperature >= -40 && sensorTemperature <= 150
+  const validHumidity = sensorHumidity != null && sensorHumidity >= 0 && sensorHumidity <= 100
+  // Fresh live readings only. NaN/null packets are never silently filled with
+  // an old cached value. External reference is attached server-side, not here.
+  // Legacy flat packets may omit humidity; an explicit DHT11_LIVE source still
+  // needs the full pair before it is trusted.
+  const dhtLive =
+    dhtOkFlag !== false &&
+    rawDhtSource !== 'UNAVAILABLE' &&
+    (rawDhtSource === 'DHT11_LIVE'
+      ? validTemperature && validHumidity
+      : rawDhtSource === 'EXTERNAL_REFERENCE'
+        ? false
+        : validTemperature)
+  const dhtSource = dhtLive
+    ? 'DHT11_LIVE'
+    : rawDhtSource === 'EXTERNAL_REFERENCE' && validTemperature
+      ? 'EXTERNAL_REFERENCE'
+      : 'UNAVAILABLE'
+  const temperature = dhtSource === 'UNAVAILABLE' ? null : sensorTemperature
+  const humidity = dhtSource === 'UNAVAILABLE' ? null : sensorHumidity
   const safety = mapState(p.state || p.safety)
   const op = String(p.op || '').toUpperCase()
 
   const currentA = rawCurrent != null ? rawCurrent / 1000 : null
   const powerW = rawPower != null ? rawPower / 1000 : null
+  // loadCurrent is the absolute battery-to-load magnitude requested by the UI;
+  // `current` keeps the signed value for charge/discharge direction.
+  const loadCurrent = num(p.loadCurrent) ?? (currentA != null ? Math.abs(currentA) : null)
+  const loadPower =
+    num(p.loadPower) ??
+    (loadSupplyVoltage != null && loadCurrent != null
+      ? Math.abs(loadSupplyVoltage * loadCurrent)
+      : powerW != null
+        ? Math.abs(powerW)
+        : null)
+
+  // Raw ADC is authoritative for the gas cards. Legacy scaled values are only
+  // a fallback; ppm is exposed only when the firmware marked it calibrated.
+  const mq2Adc = num(p.mq2_adc) ?? num(p.mq2)
+  const mq135Adc = num(p.mq135_adc) ?? num(p.mq135)
+  const gasWarm = p.gas_warm !== undefined ? !!p.gas_warm : null
+  const mq2Calibrated = p.mq2_calibrated !== undefined ? !!p.mq2_calibrated : null
+  const mq135Calibrated = p.mq135_calibrated !== undefined ? !!p.mq135_calibrated : null
+  const mq2Ppm =
+    mq2Calibrated && gasWarm !== false && num(p.mq2_ppm) != null && num(p.mq2_ppm) > 0
+      ? num(p.mq2_ppm)
+      : null
+  const mq135Ppm =
+    mq135Calibrated && gasWarm !== false && num(p.mq135_ppm) != null && num(p.mq135_ppm) > 0
+      ? num(p.mq135_ppm)
+      : null
+  const mq2PossibleGases = normalizeStringArray(p.mq2_possible_gases, MQ2_POSSIBLE_GASES)
+  const mq135PossibleGases = normalizeStringArray(p.mq135_possible_gases, MQ135_POSSIBLE_GASES)
+  const sensorUpdatedAt = num(p.sensorUpdatedAt) ?? num(p.ts) ?? now
 
   // Calculate estimated remaining discharge runtime based on circuit load
   const remainingRuntime = calculateRemainingRuntime({
@@ -119,13 +203,26 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     if (p[f] !== undefined) battery[f] = num(p[f])
   }
 
+  battery.voltage = batteryVoltage
+  battery.batteryVoltage = batteryVoltage
+  battery.busVoltage = loadSupplyVoltage
+  battery.loadSupplyVoltage = loadSupplyVoltage
+  battery.shuntVoltage = shuntVoltage
+  battery.shuntVoltage_mV = shuntVoltage_mV
   battery.current = currentA
+  battery.loadCurrent = loadCurrent
+  battery.current_mA = rawCurrent
   battery.power = powerW
+  battery.loadPower = loadPower
+  battery.power_mW = rawPower
   battery.soc = soc
   battery.soh = soh
   battery.safety = safety
   battery.op = op || null
   battery.rul = remainingRuntime.days ?? null
+  battery.ina_ok = p.ina_ok !== undefined ? !!p.ina_ok : null
+  battery.dht_ok = dhtOkFlag
+  battery.dht_source = dhtSource
 
   // Strip the raw firmware keys so a normalized document is never treated as
   // a raw packet again (keeps the transform idempotent).
@@ -133,10 +230,17 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     batteryId: p.batteryId || 'BAT001',
     deviceId: p.deviceId || null,
     voltage,
+    batteryVoltage,
+    busVoltage: loadSupplyVoltage,
+    loadSupplyVoltage,
+    shuntVoltage,
+    shuntVoltage_mV,
     current: currentA,
     current_mA: rawCurrent,
+    loadCurrent,
     power: powerW,
     power_mW: rawPower,
+    loadPower,
     soc,
     socMethod: autoSocObj.method,
     socUncertainty: autoSocObj.uncertainty,
@@ -144,13 +248,22 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     bhi,
     temperature,
     humidity,
-    mq2: num(p.mq2),
+    dht_source: dhtSource,
+    dhtSource,
+    mq2: num(p.mq2) ?? mq2Adc,
+    mq2_adc: mq2Adc,
+    mq2_ppm: mq2Ppm,
+    mq2_calibrated: mq2Calibrated,
+    mq2_possible_gases: mq2PossibleGases,
     mq2_pct: num(p.mq2_pct),
-    mq135: num(p.mq135),
-    mq135_ppm: num(p.mq135_ppm),
+    mq135: num(p.mq135) ?? mq135Adc,
+    mq135_adc: mq135Adc,
+    mq135_ppm: mq135Ppm,
+    mq135_calibrated: mq135Calibrated,
+    mq135_possible_gases: mq135PossibleGases,
+    gas_warm: gasWarm,
     aqi: num(p.aqi),
-    shuntVoltage: num(p.shuntVoltage),
-    loadVoltage: num(p.loadVoltage),
+    loadVoltage: loadSupplyVoltage,
     safety: safety || null,
     opDirection: op || null,
     resistance: resistanceValue,
@@ -167,16 +280,27 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     energyWh: num(p.energyWh),
     timestamp: now,
     receivedAt: new Date(now).toISOString(),
+    sensorUpdatedAt,
     ts: now,
     uptimeMs,
     uptime: uptimeMs != null ? Math.floor(uptimeMs / 1000) : null,
     ina_ok: p.ina_ok !== undefined ? !!p.ina_ok : null,
-    dht_ok: p.dht_ok !== undefined ? !!p.dht_ok : null,
+    dht_ok: dhtOkFlag,
     errors: num(p.errors) ?? null,
+    telemetrySource: p.telemetrySource || 'ESP32_FIREBASE',
+    freshness: { receivedAt: now, ageMs: 0, stale: false },
     gasIndex: {
-      mq2: num(p.mq2),
-      mq135: num(p.mq135),
-      warm: p.gas_warm !== undefined ? !!p.gas_warm : null,
+      mq2: num(p.mq2) ?? mq2Adc,
+      mq135: num(p.mq135) ?? mq135Adc,
+      mq2_adc: mq2Adc,
+      mq135_adc: mq135Adc,
+      mq2_ppm: mq2Ppm,
+      mq135_ppm: mq135Ppm,
+      mq2_calibrated: mq2Calibrated,
+      mq135_calibrated: mq135Calibrated,
+      mq2_possible_gases: mq2PossibleGases,
+      mq135_possible_gases: mq135PossibleGases,
+      warm: gasWarm,
     },
     network: {
       rssi: num(p.wifi_rssi ?? p.rssi),
@@ -198,13 +322,28 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     environment: {
       temperature,
       humidity,
+      sensorTemperature,
+      sensorHumidity,
+      dht_source: dhtSource,
+      source: dhtSource,
+      dht_ok: dhtOkFlag,
+      updatedAt: sensorUpdatedAt,
     },
     dV_dt: num(p.dV_dt),
     dT_dt: num(p.dT_dt),
     mq2_rise: num(p.mq2_rise ?? p.dMq2_dt),
     gas: {
-      index_mq2: num(p.mq2),
-      index_mq135: num(p.mq135),
+      index_mq2: num(p.mq2) ?? mq2Adc,
+      index_mq135: num(p.mq135) ?? mq135Adc,
+      mq2_adc: mq2Adc,
+      mq135_adc: mq135Adc,
+      mq2_ppm: mq2Ppm,
+      mq135_ppm: mq135Ppm,
+      mq2_calibrated: mq2Calibrated,
+      mq135_calibrated: mq135Calibrated,
+      mq2_possible_gases: mq2PossibleGases,
+      mq135_possible_gases: mq135PossibleGases,
+      warm: gasWarm,
     },
     risk: {
       bhi,

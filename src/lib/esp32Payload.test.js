@@ -74,6 +74,22 @@ describe('ESP32 Firmware Payload Normalization & Compatibility (ESP32_RULES.md ย
     expect(normalized.outputs.yellow).toBe(false)
     expect(normalized.outputs.buzzer).toBe(false)
   })
+
+  it('treats a legacy temperature-only packet as a live DHT reading', () => {
+    const legacy = { ...sampleRawEsp32Packet, humidity: undefined }
+    const normalized = normalizeEsp32Packet(legacy)
+    expect(normalized.dht_source).toBe('DHT11_LIVE')
+    expect(normalized.temperature).toBeCloseTo(26.4, 1)
+    expect(normalized.humidity).toBeNull()
+  })
+
+  it('does not trust an explicit DHT11_LIVE source without both readings', () => {
+    const partial = { ...sampleRawEsp32Packet, humidity: undefined, dht_source: 'DHT11_LIVE' }
+    const normalized = normalizeEsp32Packet(partial)
+    expect(normalized.dht_source).toBe('UNAVAILABLE')
+    expect(normalized.temperature).toBeNull()
+    expect(normalized.humidity).toBeNull()
+  })
 })
 
 describe('ESP32 REST Gateway Validation (Zod Schemas - ESP32_RULES.md ยง3.3)', () => {

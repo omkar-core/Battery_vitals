@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { getDB } from '../../../lib/mongodb'
 import { getLatestTelemetry, updateLatestTelemetry } from '../../../lib/firebaseAdmin'
 import { checkRateLimit, getClientIp } from '../../../lib/rateLimit'
-import { sanitizeString, sanitizeNumber, secureErrorResponse } from '../../../lib/security'
+import { sanitizeString } from '../../../lib/security'
 import { telemetryShape } from '../data/route'
 import { validateTelemetry, computeSafety } from '../../../lib/batterySafety'
 import { ValidationError } from '../../../lib/errors'
@@ -10,6 +10,7 @@ import { handleError } from '../../../lib/errorHandler'
 import { TelemetryPayloadSchema } from '../../../lib/schemas'
 import { TelemetryNotFoundError } from '../../../lib/errors'
 import { loadEngineConfig, loadEngineConfigForDevice } from '../../../lib/safetyConfig'
+import { buildTelemetryDocument } from '../../../lib/telemetryDocument'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,7 +23,10 @@ export async function GET(request) {
     const ip = getClientIp(request)
     const rateCheck = checkRateLimit(`telemetry_get_${ip}`, 120, 60000)
     if (!rateCheck.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.retryAfter || 60) } }
+      )
     }
 
     const { searchParams } = new URL(request.url)
@@ -68,7 +72,10 @@ export async function POST(request) {
     const ip = getClientIp(request)
     const rateCheck = checkRateLimit(`telemetry_post_${ip}`, 180, 60000)
     if (!rateCheck.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rateCheck.retryAfter || 60) } }
+      )
     }
 
     const body = await request.json().catch(() => ({}))
@@ -80,18 +87,21 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Unauthorized device: invalid device authentication token' }, { status: 401 })
     }
 
-    const b = body.battery || body
-    const g = body.gas || {}
-    const e = body.environment || {}
-    const n = body.network || {}
-
     // Zod gateway validation (VALIDATION.md §4.1): the documented flat ingest shape
     // `{ deviceId, voltage, current, temperature, ... }` is typed and range-checked
     // here. The layered ESP32 packet (`{ battery, gas, environment, network }`) is
-    // additionally sanitized by the deterministic engine below.
+    // additionally sanitized by the shared telemetry document builder below.
     const isFlatIngest =
       !body.battery &&
-      (body.voltage !== undefined || body.current !== undefined || body.temperature !== undefined || body.mq2 !== undefined || body.mq135 !== undefined)
+      (body.voltage !== undefined ||
+        body.batteryVoltage !== undefined ||
+        body.loadSupplyVoltage !== undefined ||
+        body.current !== undefined ||
+        body.temperature !== undefined ||
+        body.mq2 !== undefined ||
+        body.mq2_adc !== undefined ||
+        body.mq135 !== undefined ||
+        body.mq135_adc !== undefined)
     if (isFlatIngest) {
       const parsed = TelemetryPayloadSchema.safeParse(body)
       if (!parsed.success) {
@@ -105,61 +115,7 @@ export async function POST(request) {
     }
     const batteryId = sanitizeString(body.batteryId, 30)
     const now = new Date()
-
-    const safetyMap = { SAFE: 'SAFE', CAUTION: 'CAUTION', WARNING: 'WARNING', CRITICAL: 'CRITICAL', SENSOR_FAULT: 'SAFE', EMERGENCY: 'EMERGENCY' }
-    const rawSafety = b.safety ? String(b.safety).toUpperCase() : (body.state || '')
-    const safety = rawSafety ? safetyMap[rawSafety] || 'SAFE' : null
-
-    // Validate numeric bounds
-    const voltage = sanitizeNumber(b.voltage, 0, 100)
-    const current = sanitizeNumber(b.current != null ? (Math.abs(b.current) > 30 ? b.current / 1000 : b.current) : null, -500, 500)
-    const power = sanitizeNumber(b.power != null ? (Math.abs(b.power) > 200 ? b.power / 1000 : b.power) : null, -5000, 5000)
-    const soc = sanitizeNumber(b.soc, 0, 100)
-    const sohValid = b.soh_valid === true || (b.soh_valid !== false && sanitizeNumber(b.resistance, 0, 1000) > 0)
-    const soh = sohValid ? sanitizeNumber(b.soh, 0, 100) : null
-    const temperature = sanitizeNumber(e.temperature != null ? e.temperature : body.temperature, -40, 150)
-    const humidity = sanitizeNumber(e.humidity != null ? e.humidity : body.humidity, 0, 100)
-    const mq2 = sanitizeNumber(g.index_mq2 != null ? g.index_mq2 : body.mq2, 0, 10000)
-    const mq135 = sanitizeNumber(g.index_mq135 != null ? g.index_mq135 : body.mq135, 0, 10000)
-    const bhi = sanitizeNumber(body.risk?.bhi != null ? body.risk.bhi : body.bhi, 0, 100)
-
-    const document = {
-      batteryId,
-      deviceId: sanitizeString(body.deviceId || 'BV001', 30),
-      voltage,
-      current,
-      power,
-      soc,
-      soh,
-      temperature,
-      humidity,
-      gasIndex: { mq2, mq135, warm: g.warm != null ? Boolean(g.warm) : body.warm != null ? Boolean(body.warm) : null },
-      safety,
-      bhi,
-      opDirection: sanitizeString((b.op || body.opDirection || '').toUpperCase(), 20),
-      resistance: sanitizeNumber(b.resistance, 0, 1000),
-      profile: sanitizeString(b.profile, 20),
-      outputs: {
-        auto: body.outputs?.auto != null ? Boolean(body.outputs.auto) : body.auto_mode != null ? Boolean(body.auto_mode) : null,
-        red: body.outputs?.red != null ? Boolean(body.outputs.red) : body.red_led != null ? Boolean(body.red_led) : null,
-        yellow: body.outputs?.yellow != null ? Boolean(body.outputs.yellow) : body.yellow_led != null ? Boolean(body.yellow_led) : null,
-        green: body.outputs?.green != null ? Boolean(body.outputs.green) : body.green_led != null ? Boolean(body.green_led) : null,
-        buzzer: body.outputs?.buzzer != null ? Boolean(body.outputs.buzzer) : body.buzzer != null ? Boolean(body.buzzer) : null,
-      },
-      network: {
-        rssi: sanitizeNumber(n.rssi ?? body.wifi_rssi, -150, 0),
-        heap: sanitizeNumber(n.heap ?? body.free_heap, 0, 10000000),
-        ip: sanitizeString(n.ip || body.ip || '', 40),
-      },
-      timestamp: now.getTime(),
-      receivedAt: now.toISOString(),
-      dV_dt: sanitizeNumber(b.dV_dt ?? body.dV_dt, -60, 60),
-      dT_dt: sanitizeNumber(b.dT_dt ?? body.dT_dt, -60, 60),
-      mq2_rise: sanitizeNumber(b.mq2_rise ?? body.mq2_rise, -20000, 20000),
-      energyWh: sanitizeNumber(b.energyWh ?? body.energyWh, 0, 1000000),
-      cycles: sanitizeNumber(b.cycles ?? body.cycles, 0, 100000),
-      errors: sanitizeNumber(b.errors ?? body.errors, 0, 4294967295),
-    }
+    const document = buildTelemetryDocument(body, { batteryId, now })
 
     // -------------------------------------------------------------------------
     // DETERMINISTIC SAFETY ENRICHMENT (Gap 7 — RULES.md §2).
@@ -182,7 +138,7 @@ export async function POST(request) {
       const deployment = await getActiveDeployment(batteryId)
       document.profileId = deployment?.profileId || null
       document.profileVersion = deployment?.configVersion || null
-      const pre = validatePreConnection(voltage, deployment?.profile)
+      const pre = validatePreConnection(document.batteryVoltage, deployment?.profile)
       document.profileState = pre.state
       if (!pre.ok) {
         document.safetyViolations = [...(document.safetyViolations || []), pre.state.toLowerCase()]

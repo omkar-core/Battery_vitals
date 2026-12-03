@@ -2,7 +2,7 @@
 
 import React, { useState, Suspense } from 'react'
 import Layout from '../../components/Layout'
-import PowerMetrics from '../../components/battery/PowerMetrics'
+import ElectricalMeasurements from '../../components/battery/ElectricalMeasurements'
 import SOCIndicator from '../../components/battery/SOCIndicator'
 import BatteryStatus from '../../components/battery/BatteryStatus'
 import BatteryProfileManager from '../../components/battery/BatteryProfileManager'
@@ -20,7 +20,7 @@ export default function BatteryPage() {
 
 function BatteryPageInner() {
   const { battery, history, connected, mode, lastSeen } = useBattery()
-  const [activeMetric, setActiveMetric] = useState('voltage') // 'voltage', 'current', 'power', 'soc'
+  const [activeMetric, setActiveMetric] = useState('batteryVoltage')
 
   const inferred = battery.inferredBattery
 
@@ -75,9 +75,9 @@ function BatteryPageInner() {
         <BatteryProfileManager batteryId={battery.batteryId} />
       </div>
 
-      {/* 3. Top Metric Cards (INA219 Readings) */}
+      {/* 3. Dedicated Electrical Measurements (INA219) */}
       <div style={{ marginBottom: 20 }}>
-        <PowerMetrics battery={battery} />
+        <ElectricalMeasurements battery={connected ? battery : null} />
       </div>
 
       {/* 3. Main Dashboard 2-Column Grid */}
@@ -113,24 +113,29 @@ function BatteryPageInner() {
             </div>
 
             {/* Metric Switcher Tabs */}
-            <div style={{ display: 'flex', gap: 6 }}>
-              {['voltage', 'current', 'power', 'soc'].map((m) => (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {[
+                { key: 'batteryVoltage', label: 'Battery V' },
+                { key: 'loadSupplyVoltage', label: 'PWM Input V' },
+                { key: 'current', label: 'Current' },
+                { key: 'power', label: 'Power' },
+                { key: 'soc', label: 'SOC' },
+              ].map((m) => (
                 <button
-                  key={m}
-                  onClick={() => setActiveMetric(m)}
+                  key={m.key}
+                  onClick={() => setActiveMetric(m.key)}
                   style={{
-                    background: activeMetric === m ? 'rgba(0,232,160,0.18)' : 'var(--bg-surface-raised)',
-                    color: activeMetric === m ? '#00E8A0' : 'var(--text-secondary)',
-                    border: activeMetric === m ? '1px solid #00E8A0' : '1px solid var(--border)',
+                    background: activeMetric === m.key ? 'rgba(0,232,160,0.18)' : 'var(--bg-surface-raised)',
+                    color: activeMetric === m.key ? '#00E8A0' : 'var(--text-secondary)',
+                    border: activeMetric === m.key ? '1px solid #00E8A0' : '1px solid var(--border)',
                     padding: '4px 10px',
                     borderRadius: 6,
                     fontSize: 11,
                     fontWeight: 600,
-                    textTransform: 'capitalize',
                     cursor: 'pointer',
                   }}
                 >
-                  {m}
+                  {m.label}
                 </button>
               ))}
             </div>

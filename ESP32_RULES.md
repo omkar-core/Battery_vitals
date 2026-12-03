@@ -284,18 +284,33 @@ Every measurement sent by the ESP32 must conform to this exhaustive specificatio
 | `deviceId` | string | — | 3–10 chars | — | Firmware Config | Node hardware tag (e.g. `BV001`) |
 | `firmware` | string | — | SemVer | — | Hardcoded | Firmware version string (e.g. `13.0.0`) |
 | `mac` | string | — | 17 chars | — | `WiFi.macAddress()` | ESP32 physical Wi-Fi MAC address |
-| `voltage` | float | V | 0.5 – 100.0 | 0.01 V | INA219 Bus Voltage | Total pack terminal voltage |
-| `shunt_mV` / `shuntVoltage` | float | mV / V | -320 – +320 mV | 0.01 mV | INA219 Shunt Drop | High-side precision shunt drop |
-| `loadVoltage` | float | V | 0.5 – 100.0 | 0.01 V | $V_{bus} + V_{shunt}$ | Effective battery load voltage |
-| `current` (Format A) | float | mA | -500,000 – 500,000 | 0.1 mA | INA219 Current Register | Continuous pack current in mA |
-| `current` (Format B/C) | float | A | -500.0 – +500.0 | 0.01 A | INA219 Current / 1000 | Positive = Charge, Negative = Discharge |
-| `power` (Format A) | float | mW | -5,000,000 – 5,000,000| 0.1 mW | INA219 Power Register | Pack electrical power in mW |
-| `power` (Format B/C) | float | W | -5,000.0 – 5,000.0 | 0.01 W | $V \times I$ | Real electrical power in Watts |
-| `temperature` | float | °C | -40.0 – 150.0 | 0.1 °C | DHT11 / DHT22 | Ambient / cell exterior temperature |
-| `humidity` | float | %RH | 0.0 – 100.0 | 1.0 % | DHT11 / DHT22 | Relative atmospheric humidity |
-| `mq2` | int/float| ADC/ppm | 0 – 10,000 | 1 ADC | MQ-2 Sensor (GPIO 34) | Combustible gas / smoke raw ADC or ppm |
+| `voltage` | float | V | 0.5 – 100.0 | 0.01 V | INA219 $V_{bus} + V_{shunt}$ | Legacy alias for the battery terminal voltage |
+| `batteryVoltage` | float | V | 0.5 – 100.0 | 0.01 V | INA219 $V_{bus} + V_{shunt}$ | Actual battery terminal voltage |
+| `busVoltage` / `loadSupplyVoltage` | float | V | 0.5 – 100.0 | 0.01 V | INA219 Bus Voltage | PWM controller input / load supply voltage |
+| `shunt_mV` / `shuntVoltage_mV` | float | mV | -320 – +320 mV | 0.01 mV | INA219 Shunt Drop | High-side precision shunt drop |
+| `shuntVoltage` | float | V | -0.32 – +0.32 V | 0.00001 V | INA219 Shunt Drop / 1000 | Shunt drop in volts |
+| `loadVoltage` | float | V | 0.5 – 100.0 | 0.01 V | Legacy alias for `loadSupplyVoltage` | PWM input / bus-side load supply voltage |
+| `current` (Format A) | float | mA | -500,000 – 500,000 | 0.1 mA | INA219 Current Register | Signed battery-to-controller current; positive = discharge |
+| `current` (Format B/C) | float | A | -500.0 – +500.0 | 0.01 A | INA219 Current / 1000 | Positive = Discharge, Negative = Charge |
+| `loadCurrent` | float | A | 0.0 – 500.0 | 0.01 A | $\lvert current \rvert$ | Battery-to-load current magnitude |
+| `power` (Format A) | float | mW | -5,000,000 – 5,000,000| 0.1 mW | $loadSupplyVoltage \times \lvert current \rvert$ | PWM-input power in mW |
+| `power` (Format B/C) | float | W | -5,000.0 – 5,000.0 | 0.01 W | $loadSupplyVoltage \times \lvert current \rvert$ | PWM-input power in Watts |
+| `loadPower` | float | W | 0.0 – 5,000.0 | 0.01 W | $loadSupplyVoltage \times loadCurrent$ | Load input power in Watts |
+| `temperature` | float | °C | -40.0 – 150.0 | 0.1 °C | DHT11 / DHT22 | Live enclosure temperature; `null` when unavailable |
+| `humidity` | float | %RH | 0.0 – 100.0 | 1.0 % | DHT11 / DHT22 | Live enclosure humidity; `null` when unavailable |
+| `dht_ok` | boolean | — | `true` / `false` | — | DHT checksum + range check | Physical DHT11 health status |
+| `dht_source` | string | — | Enum | — | Firmware / server fallback | `DHT11_LIVE`, `EXTERNAL_REFERENCE`, or `UNAVAILABLE` |
+| `mq2` | int/float| scaled ADC | 0 – 10,000 | 1 | MQ-2 Sensor (GPIO 34) | Legacy scaled ADC value |
+| `mq2_adc` | int | ADC counts | 0 – 4,095 | 1 ADC | MQ-2 Sensor (GPIO 34) | Raw ADC counts, always published |
+| `mq2_ppm` | float | ppm | 0 – 1,000,000 | 0.1 ppm | Calibrated MQ-2 curve | Calibrated estimate only; `null` until warm + calibrated |
+| `mq2_calibrated` | boolean | — | `true` / `false` | — | Firmware calibration flag | True only after reference calibration |
+| `mq2_possible_gases` | string[] | — | max 12 | — | Sensor capability list | Possible gases, never a confirmed leak |
 | `mq2_pct` | int | % | 0 – 100 | 1 % | Clamped mapping | $0\%\ (\text{clean}) \to 100\%\ (\text{saturated})$ |
-| `mq135` | int/float| ADC/ppm | 0 – 10,000 | 1 ADC | MQ-135 Sensor (GPIO 35)| Air quality, CO2, ammonia, alcohol |
+| `mq135` | int/float| scaled ADC | 0 – 10,000 | 1 | MQ-135 Sensor (GPIO 35)| Legacy scaled ADC value |
+| `mq135_adc` | int | ADC counts | 0 – 4,095 | 1 ADC | MQ-135 Sensor (GPIO 35) | Raw ADC counts, always published |
+| `mq135_ppm` | float | ppm | 0 – 1,000,000 | 0.1 ppm | Calibrated MQ-135 curve | Calibrated estimate only; `null` until warm + calibrated |
+| `mq135_calibrated` | boolean | — | `true` / `false` | — | Firmware calibration flag | True only after reference calibration |
+| `mq135_possible_gases` | string[] | — | max 12 | — | Sensor capability list | Possible gases, never a confirmed leak |
 | `aqi` | int | AQI | 0 – 500 | 1 | Standard AQI piecewise | Calculated Air Quality Index |
 | `soc` | float | % | 0.0 – 100.0 | 1.0 % | Coulomb Integration + OCV | State of Charge capacity estimate |
 | `soh` | float | % | 0.0 – 100.0 | 1.0 % | Resistance degradation curve| State of Health relative to nominal |
@@ -303,7 +318,7 @@ Every measurement sent by the ESP32 must conform to this exhaustive specificatio
 | `bhi` | float | Index | 0.0 – 100.0 | 1.0 | Physics Penalty Aggregator | Battery Health Index ($0=\text{best}, 100=\text{fail}$) |
 | `resistance` | float | mΩ | 0.0 – 1,000.0 | 0.1 mΩ | $\frac{\Delta V}{\Delta I}$ under load step | Calculated dynamic internal resistance |
 | `dV_dt` | float | V/s | -10.0 – 10.0 | 0.001 | Voltage slope per second | Thermal & electrical runaway derivative |
-| `dT_dt` | float | °C/s | -5.0 – 5.0 | 0.001 | Temperature slope per sec | Thermal surge indicator |
+| `dT_dt` | float | °C/min | -60.0 – 60.0 | 0.001 | Temperature slope per minute | Thermal surge indicator; `null` without a live DHT11 read |
 | `energyWh` | float | Wh | $\ge 0.0$ | 0.01 Wh | Cumulative $\int P\,dt$ | Lifetime energy throughput |
 | `cycles` | float | cycles | $\ge 0.0$ | 0.01 | $\frac{\text{Throughput Ah}}{2 \times C_{nom}}$ | Equivalent full charge/discharge cycles |
 | `errors` | uint32 | bitmask | 0 – 0xFFFFFFFF | 1 | Self-test error register | Bit 0: INA fail, Bit 1: DHT fail, etc. |

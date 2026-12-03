@@ -12,11 +12,13 @@ static DHT dht(DHT_PIN, DHT_TYPE);
 
 struct SensorData {
   // Battery metrics (INA219)
-  float busVoltage = 0.0f;       // Volts (V)
-  float shuntVoltage = 0.0f;     // Volts (V)
-  float loadVoltage = 0.0f;      // Volts (V)
-  float current = 0.0f;          // Amperes (A), + = discharge, - = charge
-  float power = 0.0f;            // Watts (W)
+  float busVoltage = 0.0f;       // Volts (V) at INA219 bus/PWM input side
+  float shuntVoltage = 0.0f;     // Volts (V) across INA219 shunt
+  float batteryVoltage = 0.0f;   // Volts (V) = busVoltage + shuntVoltage (battery terminal)
+  float loadSupplyVoltage = 0.0f;// Volts (V) = busVoltage (PWM controller input)
+  float loadVoltage = 0.0f;      // Legacy alias for loadSupplyVoltage/bus
+  float current = 0.0f;          // Amperes (A), battery-to-controller current; + discharge
+  float power = 0.0f;            // Watts (W), loadSupplyVoltage * abs(current)
   float soc = 0.0f;              // State of charge (%, coulomb + OCV correction)
   float soh = 100.0f;            // State of health (%, from live Rint)
   bool sohValid = false;         // True only after a genuine load step
@@ -29,11 +31,18 @@ struct SensorData {
   uint32_t errors = 0;           // Bit0 INA fail, Bit1 DHT fail
 
   // Environmental metrics
-  float temperature = 25.0f;     // Celsius (°C)
-  float humidity = 50.0f;        // Relative Humidity (%)
-  float mq2 = 0.0f;              // MQ-2 scaled ADC (0..10000)
-  float mq135 = 0.0f;            // MQ-135 scaled ADC (0..1000)
-  int aqi = 0;                   // Calculated Air Quality Index
+  float temperature = NAN;       // Celsius (°C) — only meaningful when dhtConnected
+  float humidity = NAN;          // Relative Humidity (%) — only meaningful when dhtConnected
+  String dhtSource = "UNAVAILABLE"; // DHT11_LIVE | EXTERNAL_REFERENCE | UNAVAILABLE
+  float mq2 = 0.0f;              // MQ-2 scaled ADC (0..10000), legacy
+  float mq135 = 0.0f;            // MQ-135 scaled ADC (0..1000), legacy
+  float mq2Adc = 0.0f;           // MQ-2 raw ADC counts (0..4095)
+  float mq135Adc = 0.0f;         // MQ-135 raw ADC counts (0..4095)
+  float mq2Ppm = -1.0f;          // Calibrated estimate; -1 when calibration required
+  float mq135Ppm = -1.0f;        // Calibrated estimate; -1 when calibration required
+  bool mq2Calibrated = MQ2_CALIBRATED != 0;
+  bool mq135Calibrated = MQ135_CALIBRATED != 0;
+  int aqi = 0;                   // Calculated Air Quality Index (derived, not EPA AQI)
   bool gasWarm = false;          // MQ heater stabilised
 
   // System status
@@ -113,6 +122,10 @@ static bool s_sohValid = false;
 // ── Layer 18: Zero-Current Calibration & MQ Baseline ──
 static float s_zeroOffsetMA = 0.0f;
 static unsigned long s_lastCalTime = 0;
+static float s_mq2R0 = MQ2_R0;
+static float s_mq135R0 = MQ135_R0;
+static bool s_mq2Calibrated = MQ2_CALIBRATED != 0;
+static bool s_mq135Calibrated = MQ135_CALIBRATED != 0;
 
 inline void calibrateZeroCurrent() {
   float sumMA = 0.0f;
@@ -183,6 +196,45 @@ inline int calculateAQI(float mq135Val) {
   if (mq135Val <= 250.0f) return (int)(50 + (mq135Val - 100.0f) * 0.33f);
   if (mq135Val <= 500.0f) return (int)(100 + (mq135Val - 250.0f) * 0.4f);
   return (int)(200 + (mq135Val - 500.0f) * 0.3f);
+}
+
+// Convert ADC reading to sensor Rs (kOhm) assuming a standard MQ module divider:
+// Vout = ADC/ADC_MAX*ADC_VREF, Rs = RL*(Vcc-Vout)/Vout
+inline float mqRsFromAdc(float adc, float rlKohm = MQ_LOAD_RES_KOHM) {
+  if (adc <= 1.0f) adc = 1.0f;
+  if (adc >= ADC_MAX - 1.0f) adc = ADC_MAX - 1.0f;
+  float vout = (adc / ADC_MAX) * ADC_VREF;
+  if (vout <= 0.001f) vout = 0.001f;
+  return rlKohm * ((ADC_VREF - vout) / vout);
+}
+
+// ppm = A * (Rs/R0)^B. Coefficients are datasheet-curve approximations;
+// only publish ppm when calibrated against known reference concentrations.
+inline float mqPpmFromRs(float rs, float r0, float a, float b) {
+  if (r0 <= 0.0f || rs <= 0.0f) return -1.0f;
+  float ratio = rs / r0;
+  if (ratio <= 0.0f) return -1.0f;
+  return a * powf(ratio, b);
+}
+
+// Known-reference calibration: set R0 from a measured Rs at a known ppm using
+// the same curve coefficients used for the ppm estimate.
+inline void calibrateGasR0(float adc, float knownPpm, bool isMq2) {
+  if (knownPpm <= 0.0f) return;
+  float rs = mqRsFromAdc(adc);
+  float a = isMq2 ? 574.25f : 110.47f;
+  float b = isMq2 ? -2.222f : -2.862f;
+  float ratio = powf(knownPpm / a, 1.0f / b);
+  if (!(ratio > 0.0f)) return;
+  float r0 = rs / ratio;
+  if (!(r0 > 0.0f)) return;
+  if (isMq2) { s_mq2R0 = r0; s_mq2Calibrated = true; }
+  else { s_mq135R0 = r0; s_mq135Calibrated = true; }
+  Serial.print(F("[Calibration] MQ"));
+  Serial.print(isMq2 ? F("2") : F("135"));
+  Serial.print(F(" R0 set from known reference "));
+  Serial.print(knownPpm);
+  Serial.println(F(" ppm"));
 }
 
 inline float avgBuf(const float *buf, int n) {
@@ -293,29 +345,44 @@ inline SensorData readAllSensors() {
   unsigned long now = millis();
 
   // 1. Read INA219 (with Layer 18 zero-current offset subtraction)
+  // Wiring: Battery(+) -> VIN+; VIN- -> PWM IN+; Battery(-) -> PWM IN-/GND.
+  // busVoltage = PWM input/load supply; battery terminal = bus + shunt.
   float shuntVoltage_mV = ina219.getShuntVoltage_mV();
   float busVoltage_V = ina219.getBusVoltage_V();
   float rawCurrent_mA = ina219.getCurrent_mA();
   float calibratedCurrent_mA = rawCurrent_mA - s_zeroOffsetMA;
-  float power_mW = ina219.getPower_mW();
 
   data.shuntVoltage = shuntVoltage_mV / 1000.0f;
   data.busVoltage = busVoltage_V;
-  data.loadVoltage = busVoltage_V + data.shuntVoltage;
-  data.current = calibratedCurrent_mA / 1000.0f;
-  data.power = power_mW / 1000.0f;
+  data.batteryVoltage = busVoltage_V + data.shuntVoltage;
+  data.loadSupplyVoltage = busVoltage_V;
+  data.loadVoltage = data.loadSupplyVoltage; // legacy alias
+  data.current = calibratedCurrent_mA / 1000.0f; // A, signed battery-to-controller
+  data.power = data.loadSupplyVoltage * fabsf(data.current); // W at PWM input (positive magnitude)
   data.inaConnected = (busVoltage_V > 0.1f);
   data.zeroOffsetMA = s_zeroOffsetMA;
   data.calTime = s_lastCalTime;
 
   // 2. Read DHT11 (ambient — NOT a substitute for cell NTCs)
+  // Reject NaN/out-of-range; never silently reuse old readings as live.
   float t = dht.readTemperature();
   float h = dht.readHumidity();
-  data.temperature = isnan(t) ? 25.0f : t;
-  data.humidity = isnan(h) ? 50.0f : h;
-  data.dhtConnected = !isnan(t) && !isnan(h);
+  bool tOk = !isnan(t) && t >= -40.0f && t <= 85.0f;
+  bool hOk = !isnan(h) && h >= 0.0f && h <= 100.0f;
+  data.dhtConnected = tOk && hOk;
+  if (data.dhtConnected) {
+    data.temperature = t;
+    data.humidity = h;
+    data.dhtSource = "DHT11_LIVE";
+  } else {
+    data.temperature = NAN;
+    data.humidity = NAN;
+    data.dhtSource = "UNAVAILABLE"; // Backend may attach EXTERNAL_REFERENCE with metadata
+  }
 
   // 3. Gas sensors: 10-sample rolling average + warmup flag
+  // Raw ADC is always published. ppm is published only when calibrated.
+  // MQ sensors are cross-sensitive; ppm values are estimates, not confirmed leaks.
   int mq2Raw = analogRead(MQ2_PIN);
   int mq135Raw = analogRead(MQ135_PIN);
   int idx = (s_gasIdx >= 0) ? (s_gasIdx % GAS_SAMPLES) : 0;
@@ -327,20 +394,34 @@ inline SensorData readAllSensors() {
     s_gasIdx = 0;
   }
   int win = s_gasBufFull ? GAS_SAMPLES : (s_gasIdx > 0 ? s_gasIdx : 1);
-  data.mq2 = avgBuf(s_mq2Buf, win) * (10000.0f / 4095.0f);
-  data.mq135 = avgBuf(s_mq135Buf, win) * (1000.0f / 4095.0f);
+  data.mq2Adc = avgBuf(s_mq2Buf, win);
+  data.mq135Adc = avgBuf(s_mq135Buf, win);
+  data.mq2 = data.mq2Adc * (10000.0f / ADC_MAX); // legacy scaled ADC
+  data.mq135 = data.mq135Adc * (1000.0f / ADC_MAX); // legacy scaled ADC
   data.aqi = calculateAQI(data.mq135);
   data.gasWarm = (now - s_bootMs) > GAS_WARMUP_MS;
+  data.mq2Calibrated = s_mq2Calibrated;
+  data.mq135Calibrated = s_mq135Calibrated;
+  // Datasheet-curve approximations (LPG proxy for MQ-2, CO2 proxy for MQ-135).
+  // Replace A/B with calibrated curve fit and set *_CALIBRATED after lab calibration.
+  float mq2Rs = mqRsFromAdc(data.mq2Adc);
+  float mq135Rs = mqRsFromAdc(data.mq135Adc);
+  data.mq2Ppm = (data.gasWarm && data.mq2Calibrated) ? mqPpmFromRs(mq2Rs, s_mq2R0, 574.25f, -2.222f) : -1.0f;
+  data.mq135Ppm = (data.gasWarm && data.mq135Calibrated) ? mqPpmFromRs(mq135Rs, s_mq135R0, 110.47f, -2.862f) : -1.0f;
 
   // Layer 18: Post-warmup MQ clean air baseline capture
   static float s_mq2Baseline = 0.0f;
   static float s_mq135Baseline = 0.0f;
   static bool s_baselineCaptured = false;
   if (data.gasWarm && !s_baselineCaptured && s_gasBufFull) {
-    s_mq2Baseline = data.mq2;
-    s_mq135Baseline = data.mq135;
+    s_mq2Baseline = mqRsFromAdc(data.mq2Adc);
+    s_mq135Baseline = mqRsFromAdc(data.mq135Adc);
+    // Clean-air Rs is the default R0 baseline; a known-gas calibration can
+    // replace it later via calibrateGasR0().
+    if (!s_mq2Calibrated) s_mq2R0 = s_mq2Baseline;
+    if (!s_mq135Calibrated) s_mq135R0 = s_mq135Baseline;
     s_baselineCaptured = true;
-    Serial.println(F("[Calibration] MQ Clean-Air Baseline stored post-warmup."));
+    Serial.println(F("[Calibration] MQ clean-air Rs baseline stored post-warmup."));
   }
   data.mq2Baseline = s_mq2Baseline;
   data.mq135Baseline = s_mq135Baseline;
@@ -365,7 +446,7 @@ inline SensorData readAllSensors() {
     s_throughputAh += fabsf(dAh);
     s_energyWh += data.power * (dtSec / 3600.0f);
   }
-  float socVolt = socFromVoltage(data.busVoltage);
+  float socVolt = socFromVoltage(data.batteryVoltage);
   if (s_soc < 0) {
     s_soc = socVolt;  // first fix from OCV
     s_coulombAh = (s_soc / 100.0f) * capAh;
@@ -386,7 +467,7 @@ inline SensorData readAllSensors() {
 
   // 5. Load-step internal resistance + SOH (needs a real current step)
   if (s_havePrev && data.inaConnected) {
-    float dV = data.busVoltage - s_prevV;
+    float dV = data.batteryVoltage - s_prevV;
     float dI = data.current - s_prevI;
     if (fabsf(dI) >= 0.2f) {
       float rM = (fabsf(dV) / fabsf(dI)) * 1000.0f;
@@ -406,15 +487,17 @@ inline SensorData readAllSensors() {
 
   // 6. Rate-of-change (per minute) for predictive layer
   if (s_havePrev && dtSec > 0) {
-    data.dV_dt = ((data.busVoltage - s_prevV) / dtSec) * 60.0f;
-    data.dT_dt = ((data.temperature - s_prevT) / dtSec) * 60.0f;
+    data.dV_dt = ((data.batteryVoltage - s_prevV) / dtSec) * 60.0f;
+    data.dT_dt = (data.dhtConnected && !isnan(s_prevT))
+      ? ((data.temperature - s_prevT) / dtSec) * 60.0f
+      : NAN; // never synthesize a thermal slope without a live DHT11 read
   } else {
     data.dV_dt = 0.0f;
-    data.dT_dt = 0.0f;
+    data.dT_dt = NAN;
   }
-  s_prevV = data.busVoltage;
+  s_prevV = data.batteryVoltage;
   s_prevI = data.current;
-  s_prevT = data.temperature;
+  s_prevT = data.dhtConnected ? data.temperature : NAN;
   s_prevMq2 = data.mq2;
   s_prevMs = now;
   s_havePrev = true;
@@ -429,16 +512,18 @@ inline SensorData readAllSensors() {
   if (!data.inaConnected) data.errors |= 0x01;
   if (!data.dhtConnected) data.errors |= 0x02;
 
-  // 9. Fused hazard index (0 best .. 100 fail)
-  data.bhi = computeBHI(data.busVoltage, data.current, data.temperature,
+  // 9. Fused hazard index (0 best .. 100 fail). A failed DHT read must not
+  // propagate NaN into BHI/safety comparisons; use a neutral ambient value.
+  float safetyTemp = data.dhtConnected ? data.temperature : 25.0f;
+  data.bhi = computeBHI(data.batteryVoltage, data.current, safetyTemp,
                         data.mq2, data.mq135, data.resistance);
 
   // 10. Deterministic safety state (+ UNKNOWN honesty when probes are dead)
   if (!data.inaConnected && !data.dhtConnected) {
     data.safetyState = "UNKNOWN";
   } else {
-    data.safetyState = evaluateSafety(data.busVoltage, data.current, data.power,
-                                     data.temperature, data.mq2, data.mq135,
+    data.safetyState = evaluateSafety(data.batteryVoltage, data.current, data.power,
+                                     safetyTemp, data.mq2, data.mq135,
                                      data.bhi, data.sohValid ? data.soh : -1,
                                      data.soc, data.resistance,
                                      data.dV_dt, data.dT_dt,

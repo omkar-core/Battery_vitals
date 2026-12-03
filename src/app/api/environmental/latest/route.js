@@ -5,6 +5,8 @@ import { checkRateLimit, getClientIp } from '../../../../lib/rateLimit'
 import { sanitizeString } from '../../../../lib/security'
 import { handleError } from '../../../../lib/errorHandler'
 import { TelemetryNotFoundError } from '../../../../lib/errors'
+import { validateTelemetry } from '../../../../lib/batterySafety'
+import { getExternalWeatherReference } from '../../../../lib/externalWeather'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,7 +15,10 @@ export async function GET(request) {
     const ip = getClientIp(request)
     const rate = checkRateLimit(`env_latest_${ip}`, 60, 60000)
     if (!rate.success) {
-      return NextResponse.json({ error: 'Rate limit exceeded' }, { status: 429 })
+      return NextResponse.json(
+        { error: 'Rate limit exceeded' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfter || 60) } }
+      )
     }
 
     const { searchParams } = new URL(request.url)
@@ -32,11 +37,58 @@ export async function GET(request) {
     if (!latest) throw new TelemetryNotFoundError(batteryId, 'latest')
 
     const env = latest?.environment || latest?.environmental || latest || {}
-    const gasIndex = latest?.gasIndex || {}
-    const temperature = env.temperature != null ? Number(env.temperature) : null
-    const humidity = env.humidity != null ? Number(env.humidity) : null
-    const mq2 = env.mq2 != null ? Number(env.mq2) : gasIndex.mq2 != null ? Number(gasIndex.mq2) : latest.mq2 != null ? Number(latest.mq2) : null
-    const mq135 = env.mq135 != null ? Number(env.mq135) : gasIndex.mq135 != null ? Number(gasIndex.mq135) : latest.mq135 != null ? Number(latest.mq135) : null
+    const gasIndex = latest?.gasIndex || latest?.gas || {}
+    const { clean } = validateTelemetry(latest)
+
+    // DHT11 is the only live enclosure source. When it is unavailable, the
+    // server may attach an external weather reference for display only.
+    let dhtSource = clean.dht_source || 'UNAVAILABLE'
+    let temperature = dhtSource === 'DHT11_LIVE' ? clean.temperature : null
+    let humidity = dhtSource === 'DHT11_LIVE' ? clean.humidity : null
+    let weather = null
+
+    if (dhtSource !== 'DHT11_LIVE') {
+      const reference = await getExternalWeatherReference()
+      if (reference.available) {
+        dhtSource = 'EXTERNAL_REFERENCE'
+        temperature = reference.temperature
+        humidity = reference.humidity
+        weather = {
+          provider: reference.provider,
+          location: reference.location,
+          observedAt: reference.observedAt,
+          fetchedAt: reference.fetchedAt,
+          ageMs: reference.ageMs,
+          freshnessMs: reference.freshnessMs,
+          cached: !!reference.cached,
+        }
+      } else {
+        dhtSource = 'UNAVAILABLE'
+        temperature = null
+        humidity = null
+      }
+    }
+
+    const mq2Adc =
+      clean.mq2_adc ??
+      (clean.mq2 != null && clean.mq2 <= 4095 ? clean.mq2 : null) ??
+      (gasIndex.mq2_adc != null ? Number(gasIndex.mq2_adc) : null)
+    const mq135Adc =
+      clean.mq135_adc ??
+      (clean.mq135 != null && clean.mq135 <= 4095 ? clean.mq135 : null) ??
+      (gasIndex.mq135_adc != null ? Number(gasIndex.mq135_adc) : null)
+    const mq2 = mq2Adc
+    const mq135 = mq135Adc
+    const gasWarm =
+      typeof clean.gas_warm === 'boolean'
+        ? clean.gas_warm
+        : typeof gasIndex.warm === 'boolean'
+          ? gasIndex.warm
+          : null
+    const mq2Calibrated = clean.mq2_calibrated === true
+    const mq135Calibrated = clean.mq135_calibrated === true
+    const mq2Ppm = mq2Calibrated && gasWarm !== false ? clean.mq2_ppm : null
+    const mq135Ppm = mq135Calibrated && gasWarm !== false ? clean.mq135_ppm : null
 
     // AQI is an honest derivation from the reported MQ-135 ADC, never a default.
     const aqi = mq135 != null ? Math.round(mq135 * 0.45) : null
@@ -67,18 +119,74 @@ export async function GET(request) {
       dewPoint = Number.isFinite(dp) ? dp : null
     }
 
-    const gasStatus = mq2 == null ? null : mq2 > 800 ? 'LEAK_DETECTED' : mq2 > 500 ? 'ELEVATED' : 'NORMAL'
-    const thermalStatus = temperature == null ? null : temperature > 45 ? 'CRITICAL' : temperature > 38 ? 'WARNING' : 'NORMAL'
+    const gasStatus =
+      gasWarm === false
+        ? 'WARMING'
+        : mq2 == null
+          ? 'UNAVAILABLE'
+          : mq2 > 3000
+            ? 'HIGH'
+            : mq2 > 1500
+              ? 'ELEVATED'
+              : 'NORMAL'
+    // Only a live DHT11 read contributes to the thermal status shown here. The
+    // external reference is not an enclosure measurement and never a safety input.
+    const thermalStatus =
+      dhtSource !== 'DHT11_LIVE' || temperature == null
+        ? 'UNAVAILABLE'
+        : temperature > 45
+          ? 'CRITICAL'
+          : temperature > 38
+            ? 'WARNING'
+            : 'NORMAL'
+    const localSensorUpdatedAt =
+      clean.sensorUpdatedAt ??
+      env.updatedAt ??
+      latest?.sensorUpdatedAt ??
+      latest?.timestamp ??
+      latest?.ts ??
+      null
+    const sensorUpdatedAt =
+      dhtSource === 'EXTERNAL_REFERENCE'
+        ? (weather?.observedAt ?? localSensorUpdatedAt)
+        : localSensorUpdatedAt
+    const updatedMs = Number(sensorUpdatedAt)
+    const ageMs = Number.isFinite(updatedMs) ? Math.max(0, Date.now() - updatedMs) : null
 
     return NextResponse.json({
       batteryId,
       timestamp: latest?.timestamp ?? latest?.ts ?? Date.now(),
       temperature,
       humidity,
+      source: dhtSource,
+      dht_source: dhtSource,
+      environmentSource: dhtSource,
+      sourceLabel:
+        dhtSource === 'DHT11_LIVE'
+          ? 'DHT11 Live'
+          : dhtSource === 'EXTERNAL_REFERENCE'
+            ? 'External Weather Reference'
+            : 'Unavailable',
+      sensorUpdatedAt,
+      updatedAt: sensorUpdatedAt,
+      freshness: {
+        ageMs,
+        stale: ageMs == null ? true : ageMs > 60000,
+      },
+      weather,
       heatIndex,
       dewPoint,
       mq2,
+      mq2_adc: mq2Adc,
+      mq2_ppm: mq2Ppm,
+      mq2_calibrated: mq2Calibrated,
+      mq2_possible_gases: clean.mq2_possible_gases || [],
       mq135,
+      mq135_adc: mq135Adc,
+      mq135_ppm: mq135Ppm,
+      mq135_calibrated: mq135Calibrated,
+      mq135_possible_gases: clean.mq135_possible_gases || [],
+      gas_warm: gasWarm,
       aqi,
       aqiCategory,
       gasStatus,

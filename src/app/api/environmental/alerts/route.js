@@ -61,7 +61,7 @@ export async function GET(request) {
 
     // Humidity is not part of the cell safety engine; surface it as an advisory
     // only when the measured value is actually reported.
-    const humidity = clean.humidity
+    const humidity = clean.dht_source === 'DHT11_LIVE' ? clean.humidity : null
     if (humidity != null && humidity > 80.0) {
       activeViolations.push({
         id: `env_hum_warn_${now}`,

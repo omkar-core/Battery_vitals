@@ -40,8 +40,14 @@ export const SEVERITY_RANK = {
 // (anomalous values outside these windows are flagged, never passed to AI).
 const RANGES = {
   voltage: { min: 0.5, max: 100.0 },
+  batteryVoltage: { min: 0.5, max: 100.0 },
+  loadSupplyVoltage: { min: 0.5, max: 100.0 },
+  shuntVoltage: { min: -0.32, max: 0.32 },
+  shuntVoltage_mV: { min: -320.0, max: 320.0 },
   current: { min: -500.0, max: 500.0 },
+  loadCurrent: { min: 0.0, max: 500.0 },
   power: { min: -5000.0, max: 5000.0 },
+  loadPower: { min: 0.0, max: 5000.0 },
   temperature: { min: -40.0, max: 150.0 },
   humidity: { min: 0.0, max: 100.0 },
   soc: { min: 0.0, max: 100.0 },
@@ -50,11 +56,34 @@ const RANGES = {
   resistance: { min: 0.0, max: 1000.0 },
   mq2: { min: 0.0, max: 10000.0 },
   mq135: { min: 0.0, max: 10000.0 },
+  mq2_adc: { min: 0.0, max: 4095.0 },
+  mq135_adc: { min: 0.0, max: 4095.0 },
+  mq2_ppm: { min: 0.0, max: 1000000.0 },
+  mq135_ppm: { min: 0.0, max: 1000000.0 },
   rssi: { min: -150.0, max: 0.0 },
 }
 
 const isFiniteNumber = (v) => typeof v === 'number' && Number.isFinite(v)
 const num = (v) => (isFiniteNumber(v) ? v : null)
+const DHT_SOURCES = new Set(['DHT11_LIVE', 'EXTERNAL_REFERENCE', 'UNAVAILABLE'])
+
+function normalizeSourceArray(value, fallback = []) {
+  if (!Array.isArray(value)) return fallback
+  const items = value
+    .filter((v) => typeof v === 'string')
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+  return items.length > 0 ? items : fallback
+}
+
+function parseEpoch(value) {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  if (isFiniteNumber(n) && n > 0) return n
+  const parsed = new Date(value).getTime()
+  return Number.isFinite(parsed) ? parsed : null
+}
 
 // ---------------------------------------------------------------------------
 // 1. VALIDATION  (detects NaN / Infinity / impossible values / stale packets)
@@ -83,6 +112,7 @@ export function validateTelemetry(data = {}) {
   }
 
   const gas = data.gasIndex || data.gas || {}
+  const env = data.environment || data.environmental || {}
   const mq2Raw = data.mq2 ?? gas.index_mq2 ?? gas.mq2
   const mq135Raw = data.mq135 ?? gas.index_mq135 ?? gas.mq135
   clean.mq2 = num(Number(mq2Raw))
@@ -92,10 +122,112 @@ export function validateTelemetry(data = {}) {
   clean.ina_ok = typeof data.ina_ok === 'boolean' ? data.ina_ok : null
   clean.dht_ok = typeof data.dht_ok === 'boolean' ? data.dht_ok : null
 
+  // Electrical aliases. `voltage` remains the safety-authoritative battery
+  // terminal voltage; loadSupplyVoltage is the INA219 bus / PWM input.
+  clean.batteryVoltage = num(clean.batteryVoltage) ?? num(clean.voltage)
+  clean.voltage = num(clean.voltage) ?? clean.batteryVoltage
+  clean.shuntVoltage_mV =
+    num(clean.shuntVoltage_mV) ??
+    (num(clean.shuntVoltage) != null ? clean.shuntVoltage * 1000 : null)
+  clean.shuntVoltage =
+    num(clean.shuntVoltage) ??
+    (clean.shuntVoltage_mV != null ? clean.shuntVoltage_mV / 1000 : null)
+  clean.loadSupplyVoltage =
+    num(clean.loadSupplyVoltage) ??
+    num(data.loadVoltage) ??
+    num(env.loadSupplyVoltage) ??
+    num(data.busVoltage) ??
+    (clean.batteryVoltage != null && clean.shuntVoltage != null
+      ? clean.batteryVoltage - clean.shuntVoltage
+      : null)
+  clean.loadCurrent =
+    num(clean.loadCurrent) ??
+    (clean.current != null ? Math.abs(clean.current) : null)
+  clean.loadPower =
+    num(clean.loadPower) ??
+    (clean.loadSupplyVoltage != null && clean.loadCurrent != null
+      ? Math.abs(clean.loadSupplyVoltage * clean.loadCurrent)
+      : clean.power != null
+        ? Math.abs(clean.power)
+        : null)
+
+  // DHT source: external weather is display-only and must never enter thermal
+  // safety calculations. A failed DHT is never backfilled from an old reading.
+  const rawSource = String(data.dht_source || data.dhtSource || env.dht_source || env.source || '').toUpperCase()
+  let dhtSource = DHT_SOURCES.has(rawSource) ? rawSource : null
+  const hasTemp = num(clean.temperature) != null
+  const hasHumidity = num(clean.humidity) != null
+  if (dhtSource === 'UNAVAILABLE') {
+    // already explicit
+  } else if (dhtSource === 'EXTERNAL_REFERENCE') {
+    // External reference only carries display values; the physical DHT flag
+    // may legitimately be false while the fallback is available.
+    if (!hasTemp && !hasHumidity) dhtSource = 'UNAVAILABLE'
+  } else if (clean.dht_ok === false) {
+    dhtSource = 'UNAVAILABLE'
+  } else if (rawSource === 'DHT11_LIVE') {
+    dhtSource = hasTemp && hasHumidity ? 'DHT11_LIVE' : 'UNAVAILABLE'
+  } else {
+    // Legacy packets without an explicit source are treated as a live DHT read
+    // when a temperature is present and the DHT flag is not false.
+    dhtSource = hasTemp || hasHumidity ? 'DHT11_LIVE' : 'UNAVAILABLE'
+  }
+  if (dhtSource === 'UNAVAILABLE') {
+    clean.temperature = null
+    clean.humidity = null
+  }
+  clean.dht_source = dhtSource
+  clean.dhtSource = dhtSource
+  clean.sensorUpdatedAt =
+    parseEpoch(data.sensorUpdatedAt) ??
+    parseEpoch(env.updatedAt) ??
+    parseEpoch(data.receivedAt) ??
+    null
+
+  // MQ sensors publish raw ADC always. ppm is trusted only when the firmware
+  // marked it calibrated and the heater is warm; otherwise the UI shows ADC.
+  const gasWarm = data.gas_warm ?? gas.warm
+  clean.gas_warm = typeof gasWarm === 'boolean' ? gasWarm : null
+  clean.mq2_adc =
+    num(clean.mq2_adc) ??
+    num(gas.mq2_adc) ??
+    num(gas.raw_mq2) ??
+    (clean.mq2 != null && clean.mq2 <= 4095 ? clean.mq2 : null)
+  clean.mq135_adc =
+    num(clean.mq135_adc) ??
+    num(gas.mq135_adc) ??
+    num(gas.raw_mq135) ??
+    (clean.mq135 != null && clean.mq135 <= 4095 ? clean.mq135 : null)
+  if (clean.mq2 == null) clean.mq2 = clean.mq2_adc
+  if (clean.mq135 == null) clean.mq135 = clean.mq135_adc
+  clean.mq2_calibrated =
+    typeof (data.mq2_calibrated ?? gas.mq2_calibrated) === 'boolean'
+      ? (data.mq2_calibrated ?? gas.mq2_calibrated)
+      : null
+  clean.mq135_calibrated =
+    typeof (data.mq135_calibrated ?? gas.mq135_calibrated) === 'boolean'
+      ? (data.mq135_calibrated ?? gas.mq135_calibrated)
+      : null
+  clean.mq2_ppm =
+    clean.mq2_calibrated === true && clean.gas_warm !== false
+      ? num(clean.mq2_ppm)
+      : null
+  clean.mq135_ppm =
+    clean.mq135_calibrated === true && clean.gas_warm !== false
+      ? num(clean.mq135_ppm)
+      : null
+  clean.mq2_possible_gases = normalizeSourceArray(
+    data.mq2_possible_gases ?? gas.mq2_possible_gases
+  )
+  clean.mq135_possible_gases = normalizeSourceArray(
+    data.mq135_possible_gases ?? gas.mq135_possible_gases
+  )
+
   // Rate-of-change helpers (computed by firmware or analytics, V/min etc.).
   // Bounded to physically plausible slopes so a corrupt spike cannot trip the
   // predictive layer; out-of-window slopes are dropped, never clamped.
   const rate = (raw, absMax) => {
+    if (raw === undefined || raw === null || raw === '') return null
     const n = Number(raw)
     if (!isFiniteNumber(n) || Math.abs(n) > absMax) return null
     return n
@@ -221,10 +353,14 @@ export function computeSafety(clean = {}, cfg = {}) {
   const violations = []
   const unknown = []
 
-  const v = num(clean.voltage)
+  const v = num(clean.voltage ?? clean.batteryVoltage)
   const i = num(clean.current)
-  const pwr = num(clean.power ?? (v != null && i != null ? v * i : null))
-  const t = num(clean.temperature)
+  const pwr = num(clean.loadPower ?? clean.power ?? (v != null && i != null ? v * i : null))
+  // External weather and unavailable DHT readings are display-only. Legacy
+  // packets without a source still count as live when the DHT flag is not false.
+  const dhtSource = clean.dht_source || clean.dhtSource
+  const dhtLive = dhtSource ? dhtSource === 'DHT11_LIVE' : clean.dht_ok !== false
+  const t = dhtLive ? num(clean.temperature) : null
   const bhi = num(clean.bhi)
   const soh = num(clean.soh)
   const soc = num(clean.soc)
@@ -232,7 +368,7 @@ export function computeSafety(clean = {}, cfg = {}) {
   const mq2 = num(clean.mq2)
   const mq135 = num(clean.mq135)
   const dVdt = num(clean.dV_dt ?? clean.dVdt ?? clean.voltageRate)
-  const dTdt = num(clean.dT_dt ?? clean.dTdt ?? clean.tempRate)
+  const dTdt = dhtLive ? num(clean.dT_dt ?? clean.dTdt ?? clean.tempRate) : null
   const gasRise = num(clean.mq2_rise ?? clean.gasRise ?? clean.dMq2_dt)
 
   // Dynamically resolve operating thresholds if an active or inferred profile is attached
@@ -354,7 +490,9 @@ export function computeSafety(clean = {}, cfg = {}) {
   }
 
   // Honesty: if the essential safety sensors never reported, we say UNKNOWN.
-  const essentialMissing = ['voltage', 'temperature', 'bhi'].filter((k) => clean[k] == null)
+  const essentialMissing = ['voltage', 'temperature', 'bhi'].filter((k) =>
+    k === 'temperature' ? t == null : clean[k] == null
+  )
   if (essentialMissing.length >= 2 && worst === 'SAFE') {
     worst = 'UNKNOWN'
     unknown.push(...essentialMissing)

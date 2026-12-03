@@ -57,31 +57,55 @@ inline void publishTelemetry(const SensorData& data) {
   maintainWiFi();
   if (WiFi.status() != WL_CONNECTED) return;
 
-  StaticJsonDocument<1024> doc;
+  StaticJsonDocument<2048> doc;
   doc["batteryId"] = DEVICE_ID;
   doc["deviceId"] = DEVICE_ID;
   doc["firmware"] = FIRMWARE_VERSION;
-  doc["voltage"] = data.busVoltage;
-  doc["current"] = data.current * 1000.0f;  // mA
-  doc["power"] = data.power * 1000.0f;      // mW
-  doc["temperature"] = data.temperature;
-  doc["humidity"] = data.humidity;
-  doc["mq2"] = (int)data.mq2;
-  doc["mq135"] = (int)data.mq135;
+  // Electrical: battery terminal = bus + shunt; load supply = PWM input bus.
+  doc["voltage"] = data.batteryVoltage;          // legacy alias = battery terminal V
+  doc["batteryVoltage"] = data.batteryVoltage;   // V, battery terminal
+  doc["loadSupplyVoltage"] = data.loadSupplyVoltage; // V, PWM controller input
+  doc["shuntVoltage_mV"] = data.shuntVoltage * 1000.0f;
+  doc["current"] = data.current * 1000.0f;       // mA, signed battery-to-controller
+  doc["loadCurrent"] = fabsf(data.current);      // A, battery-to-load magnitude
+  doc["power"] = data.power * 1000.0f;           // mW, at PWM input
+  doc["loadPower"] = data.power;                 // W, loadSupply * loadCurrent
+  // Environmental
+  if (data.dhtConnected) {
+    doc["temperature"] = data.temperature;
+    doc["humidity"] = data.humidity;
+  } else {
+    doc["temperature"] = nullptr;
+    doc["humidity"] = nullptr;
+  }
+  doc["dht_ok"] = data.dhtConnected;
+  doc["dht_source"] = data.dhtSource;
+  doc["mq2_adc"] = (int)data.mq2Adc;
+  doc["mq135_adc"] = (int)data.mq135Adc;
+  doc["mq2"] = (int)data.mq2;                    // legacy scaled ADC
+  doc["mq135"] = (int)data.mq135;                // legacy scaled ADC
+  if (data.mq2Ppm >= 0) doc["mq2_ppm"] = data.mq2Ppm; else doc["mq2_ppm"] = nullptr;
+  if (data.mq135Ppm >= 0) doc["mq135_ppm"] = data.mq135Ppm; else doc["mq135_ppm"] = nullptr;
+  doc["mq2_calibrated"] = data.mq2Calibrated;
+  doc["mq135_calibrated"] = data.mq135Calibrated;
+  JsonArray mq2G = doc.createNestedArray("mq2_possible_gases");
+  mq2G.add("LPG"); mq2G.add("propane"); mq2G.add("methane"); mq2G.add("hydrogen"); mq2G.add("smoke");
+  JsonArray mq135G = doc.createNestedArray("mq135_possible_gases");
+  mq135G.add("ammonia"); mq135G.add("benzene"); mq135G.add("alcohol"); mq135G.add("smoke"); mq135G.add("CO2-related air-quality changes");
+  // Existing fields preserved
   doc["soc"] = data.soc;
   doc["soh"] = data.soh;
   doc["soh_valid"] = data.sohValid;
   doc["bhi"] = data.bhi;
   doc["resistance"] = data.resistance;
   doc["dV_dt"] = data.dV_dt;
-  doc["dT_dt"] = data.dT_dt;
+  if (isnan(data.dT_dt)) doc["dT_dt"] = nullptr; else doc["dT_dt"] = data.dT_dt;
   doc["energyWh"] = data.energyWh;
   doc["cycles"] = data.cycles;
   doc["errors"] = data.errors;
   doc["state"] = data.safetyState;
   doc["op"] = data.op;
   doc["ina_ok"] = data.inaConnected;
-  doc["dht_ok"] = data.dhtConnected;
   doc["gas_warm"] = data.gasWarm;
   doc["wifi_rssi"] = (int)WiFi.RSSI();
   doc["free_heap"] = (int)ESP.getFreeHeap();
@@ -127,8 +151,13 @@ inline void publishTelemetry(const SensorData& data) {
   String jsonStr;
   serializeJson(doc, jsonStr);
 
+  // Firebase ESP32 Client 4.x setJSON only accepts a FirebaseJson (or its
+  // raw string via setJsonData); a bare String is not a valid overload.
+  FirebaseJson payload;
+  payload.setJsonData(jsonStr);
+
   String path = "/live_data/" + String(DEVICE_ID);
-  if (Firebase.setJSON(fbdo, path, jsonStr)) {
+  if (Firebase.setJSON(fbdo, path, payload)) {
     Serial.println(F("[Firebase] Telemetry frame pushed successfully."));
   } else {
     Serial.print(F("[Firebase] Push error: "));

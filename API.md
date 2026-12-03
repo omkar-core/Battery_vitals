@@ -251,19 +251,30 @@ Direct sensor packet ingest endpoint for HTTP-capable edge nodes or telemetry fo
 ### 3.1 GET `/api/battery/latest`
 Retrieve current INA219 high-precision electrical readings.
 
-- **Query Parameters**: `deviceId`
+- **Query Parameters**: `batteryId` (default: `BAT001`)
 - **Response (200 OK)**:
 ```json
 {
-  "success": true,
-  "data": {
-    "busVoltage": 12.64,
-    "shuntVoltage": 0.0245,
-    "loadVoltage": 12.66,
-    "current": 2.45,
-    "power": 30.97,
-    "timestamp": 1718000000000
-  }
+  "batteryId": "BAT001",
+  "timestamp": 1718000000000,
+  "voltage": 12.64,
+  "batteryVoltage": 12.64,
+  "loadSupplyVoltage": 12.6155,
+  "loadVoltage": 12.6155,
+  "shuntVoltage": 0.0245,
+  "shuntVoltage_mV": 24.5,
+  "current": 2.45,
+  "loadCurrent": 2.45,
+  "power": 30.91,
+  "loadPower": 30.91,
+  "soc": 84,
+  "soh": 98,
+  "bhi": 8,
+  "safety": "SAFE",
+  "direction": "DISCHARGING",
+  "sensorUpdatedAt": 1718000000000,
+  "ina_ok": true,
+  "freshness": { "ageMs": 900, "stale": false }
 }
 ```
 
@@ -366,23 +377,41 @@ Retrieves the historical battery physical connection sessions, tracking connect/
 ## 4. Environmental & Atmospheric Endpoints
 
 ### 4.1 GET `/api/environmental/latest`
-Returns current DHT11, MQ-2, and MQ-135 measurements.
+Returns the current DHT11, MQ-2, and MQ-135 measurements. When the DHT11 is
+offline, the server may attach a cached external weather reference for display
+only; it is never used by the battery thermal safety engine.
 
+- **Query Parameters**: `batteryId` (default: `BAT001`)
 - **Response (200 OK)**:
 ```json
 {
-  "success": true,
-  "data": {
-    "temperature": 26.4,
-    "humidity": 52.0,
-    "heatIndex": 26.8,
-    "dewPoint": 15.6,
-    "mq2Raw": 320,
-    "mq2Ppm": 410,
-    "mq135Raw": 110,
-    "aqi": 38,
-    "airQualityCategory": "Good"
-  }
+  "batteryId": "BAT001",
+  "timestamp": 1718000000000,
+  "temperature": 26.4,
+  "humidity": 52.0,
+  "source": "DHT11_LIVE",
+  "dht_source": "DHT11_LIVE",
+  "sourceLabel": "DHT11 Live",
+  "sensorUpdatedAt": 1718000000000,
+  "freshness": { "ageMs": 900, "stale": false },
+  "weather": null,
+  "heatIndex": 26.8,
+  "dewPoint": 15.6,
+  "mq2": 320,
+  "mq2_adc": 320,
+  "mq2_ppm": null,
+  "mq2_calibrated": false,
+  "mq2_possible_gases": ["LPG", "propane", "methane", "hydrogen", "smoke"],
+  "mq135": 110,
+  "mq135_adc": 110,
+  "mq135_ppm": null,
+  "mq135_calibrated": false,
+  "mq135_possible_gases": ["ammonia", "benzene", "alcohol", "smoke", "CO2-related air-quality changes"],
+  "gas_warm": true,
+  "aqi": 38,
+  "aqiCategory": "Good",
+  "gasStatus": "NORMAL",
+  "thermalStatus": "NORMAL"
 }
 ```
 
