@@ -107,6 +107,49 @@ describe('ESP32 Firmware Payload Normalization & Compatibility (ESP32_RULES.md ย
     expect(normalized.timestamp).toBe(staleEpoch)
     expect(normalized.freshness.stale).toBe(true)
   })
+
+  it('normalizes v15.1.0 RTDB packets even when stale zeroed v13/v14 keys linger from updateNode()', () => {
+    const v15Merged = {
+      batteryId: 'BAT001',
+      deviceId: 'BV001',
+      firmware: '15.1.0',
+      voltage: 12.569,
+      batteryVoltage: 0,
+      busVoltage: 0,
+      loadSupplyVoltage: 0,
+      loadCurrent: 0,
+      loadPower: 0,
+      shuntVoltage: 0.002,
+      current: 28.5,
+      power: 358.2,
+      temperature: 25,
+      humidity: 50,
+      temp_source: 'ambient_weather_api',
+      dht_ok: false,
+      dht_source: 'UNAVAILABLE',
+      mq2: 4095,
+      mq2_adc: 2392,
+      mq135: 4095,
+      mq135_adc: 2752,
+      gas_warm: false,
+      ina_ok: true,
+      state: 'EMERGENCY',
+      reason: 'Vbat 12.57V over-voltage',
+      op: 'IDLE',
+      timestamp: 46220,
+    }
+    const normalized = normalizeEsp32Packet(v15Merged)
+    expect(normalized.voltage).toBeCloseTo(12.569, 3)
+    expect(normalized.batteryVoltage).toBeCloseTo(12.569, 3)
+    expect(normalized.loadSupplyVoltage).toBeCloseTo(12.567, 3)
+    expect(normalized.loadCurrent).toBeCloseTo(0.0285, 4)
+    expect(normalized.loadPower).toBeCloseTo(0.3582, 3)
+    expect(normalized.mq2_adc).toBe(4095)
+    expect(normalized.mq135_adc).toBe(4095)
+    expect(normalized.dht_source).toBe('UNAVAILABLE')
+    expect(normalized.temperature).toBeNull()
+    expect(normalized.reason).toBe('Vbat 12.57V over-voltage')
+  })
 })
 
 describe('ESP32 REST Gateway Validation (Zod Schemas - ESP32_RULES.md ยง3.3)', () => {

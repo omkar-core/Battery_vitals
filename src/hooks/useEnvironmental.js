@@ -140,7 +140,7 @@ export function useEnvironmental() {
     let displayTemperature = dhtSource === 'UNAVAILABLE' ? null : temperature
     let displayHumidity = dhtSource === 'UNAVAILABLE' ? null : humidity
     let dhtLive = dhtSource === 'DHT11_LIVE'
-    let weather = null
+    let weather = env.weather || raw.weather || null
 
     if (dhtSource === 'UNAVAILABLE' && weatherFallback?.dht_source === 'EXTERNAL_REFERENCE') {
       const referenceTemperature = numberOrNull(weatherFallback.temperature)

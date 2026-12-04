@@ -119,21 +119,38 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   const uptimeMs =
     num(p.uptimeMs) ?? (rawTimestamp != null && rawTimestamp <= 1e12 ? rawTimestamp : null)
 
+  const isV15Packet =
+    (typeof p.firmware === 'string' && /^15\./.test(p.firmware)) ||
+    p.temp_source !== undefined
+
   // INA219 electrical mapping (explicit fields take precedence):
   //   battery terminal V = INA219 bus + shunt
   //   PWM load supply V  = INA219 bus (controller IN+)
   // `voltage` stays the battery-terminal alias for backward compatibility.
+  // Note: ESP32 firmware uses updateNode(), so older v13/v14 keys (e.g.
+  // batteryVoltage: 0, mq2_adc, dht_source) can linger in RTDB when v15.1.0
+  // writes flat `voltage`/`mq2`/`temp_source`. Prefer live v15 keys when active.
   const shuntVoltage =
     num(p.shuntVoltage) ?? (num(p.shuntVoltage_mV) != null ? num(p.shuntVoltage_mV) / 1000 : null)
   const shuntVoltage_mV =
     num(p.shuntVoltage_mV) ?? (shuntVoltage != null ? shuntVoltage * 1000 : null)
-  const batteryVoltage = num(p.batteryVoltage) ?? num(p.voltage)
-  const loadSupplyVoltage =
-    num(p.loadSupplyVoltage) ??
-    num(p.busVoltage) ??
-    (batteryVoltage != null && shuntVoltage != null
+  const explicitBatteryV = num(p.batteryVoltage)
+  const rawV = num(p.voltage)
+  const batteryVoltage = isV15Packet
+    ? rawV ?? explicitBatteryV
+    : explicitBatteryV != null && (explicitBatteryV > 0.05 || rawV == null || rawV <= 0.05)
+      ? explicitBatteryV
+      : rawV ?? explicitBatteryV
+  const explicitLoadSupplyV = num(p.loadSupplyVoltage) ?? num(p.busVoltage)
+  const derivedBusV =
+    batteryVoltage != null && shuntVoltage != null
       ? batteryVoltage - shuntVoltage
-      : batteryVoltage)
+      : num(p.loadVoltage) ?? batteryVoltage
+  const loadSupplyVoltage = isV15Packet
+    ? derivedBusV
+    : explicitLoadSupplyV != null && (explicitLoadSupplyV > 0.05 || derivedBusV == null || derivedBusV <= 0.05)
+      ? explicitLoadSupplyV
+      : derivedBusV
   const voltage = batteryVoltage
 
   // Auto-infer battery profile and chemistry from terminal voltage
@@ -163,25 +180,32 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   const sensorHumidity = num(p.humidity)
   const dhtOkFlag = p.dht_ok !== undefined ? !!p.dht_ok : null
   const rawDhtSource = String(p.dht_source || p.dhtSource || '').toUpperCase()
+  const rawTempSource = String(p.temp_source || '').toLowerCase()
   const validTemperature = sensorTemperature != null && sensorTemperature >= -40 && sensorTemperature <= 150
   const validHumidity = sensorHumidity != null && sensorHumidity >= 0 && sensorHumidity <= 100
   // Fresh live readings only. NaN/null packets are never silently filled with
-  // an old cached value. External reference is attached server-side, not here.
-  // Legacy flat packets may omit humidity; an explicit DHT11_LIVE source still
-  // needs the full pair before it is trusted.
-  const dhtLive =
-    dhtOkFlag !== false &&
-    rawDhtSource !== 'UNAVAILABLE' &&
-    (rawDhtSource === 'DHT11_LIVE'
-      ? validTemperature && validHumidity
-      : rawDhtSource === 'EXTERNAL_REFERENCE'
-        ? false
-        : validTemperature)
-  const dhtSource = dhtLive
-    ? 'DHT11_LIVE'
-    : rawDhtSource === 'EXTERNAL_REFERENCE' && validTemperature
-      ? 'EXTERNAL_REFERENCE'
-      : 'UNAVAILABLE'
+  // an old cached value. External reference is attached server-side (or via
+  // v15.1.0 temp_source="ambient_weather_api" when dht_ok=true).
+  let dhtSource
+  if (rawTempSource === 'cell_sensor') {
+    dhtSource = dhtOkFlag !== false && validTemperature ? 'DHT11_LIVE' : 'UNAVAILABLE'
+  } else if (rawTempSource === 'ambient_weather_api') {
+    dhtSource = dhtOkFlag === true && validTemperature ? 'EXTERNAL_REFERENCE' : 'UNAVAILABLE'
+  } else {
+    const dhtLive =
+      dhtOkFlag !== false &&
+      rawDhtSource !== 'UNAVAILABLE' &&
+      (rawDhtSource === 'DHT11_LIVE'
+        ? validTemperature && validHumidity
+        : rawDhtSource === 'EXTERNAL_REFERENCE'
+          ? false
+          : validTemperature)
+    dhtSource = dhtLive
+      ? 'DHT11_LIVE'
+      : rawDhtSource === 'EXTERNAL_REFERENCE' && validTemperature
+        ? 'EXTERNAL_REFERENCE'
+        : 'UNAVAILABLE'
+  }
   const temperature = dhtSource === 'UNAVAILABLE' ? null : sensorTemperature
   const humidity = dhtSource === 'UNAVAILABLE' ? null : sensorHumidity
   const safety = mapState(p.state || p.safety)
@@ -191,22 +215,35 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
   const powerW = rawPower != null ? rawPower / 1000 : null
   // loadCurrent is the absolute battery-to-load magnitude requested by the UI;
   // `current` keeps the signed value for charge/discharge direction.
-  const loadCurrent = num(p.loadCurrent) ?? (currentA != null ? Math.abs(currentA) : null)
-  const loadPower =
-    num(p.loadPower) ??
-    (loadSupplyVoltage != null && loadCurrent != null
+  const explicitLoadCurrent = num(p.loadCurrent)
+  const derivedLoadCurrent = currentA != null ? Math.abs(currentA) : null
+  const loadCurrent = isV15Packet
+    ? derivedLoadCurrent ?? explicitLoadCurrent
+    : explicitLoadCurrent != null && (explicitLoadCurrent > 0 || derivedLoadCurrent == null || derivedLoadCurrent === 0)
+      ? explicitLoadCurrent
+      : derivedLoadCurrent
+  const explicitLoadPower = num(p.loadPower)
+  const derivedLoadPower =
+    loadSupplyVoltage != null && loadCurrent != null
       ? Math.abs(loadSupplyVoltage * loadCurrent)
       : powerW != null
         ? Math.abs(powerW)
-        : null)
+        : null
+  const loadPower = isV15Packet
+    ? derivedLoadPower ?? explicitLoadPower
+    : explicitLoadPower != null && (explicitLoadPower > 0 || derivedLoadPower == null || derivedLoadPower === 0)
+      ? explicitLoadPower
+      : derivedLoadPower
 
   // Raw ADC is authoritative for the gas cards. Legacy scaled values are only
   // a fallback; ppm is exposed only when the firmware marked it calibrated.
-  const mq2Adc = num(p.mq2_adc) ?? num(p.mq2)
-  const mq135Adc = num(p.mq135_adc) ?? num(p.mq135)
+  const mq2Adc = isV15Packet ? (num(p.mq2) ?? num(p.mq2_adc)) : (num(p.mq2_adc) ?? num(p.mq2))
+  const mq135Adc = isV15Packet ? (num(p.mq135) ?? num(p.mq135_adc)) : (num(p.mq135_adc) ?? num(p.mq135))
   const gasWarm = p.gas_warm !== undefined ? !!p.gas_warm : null
-  const mq2Calibrated = p.mq2_calibrated !== undefined ? !!p.mq2_calibrated : null
-  const mq135Calibrated = p.mq135_calibrated !== undefined ? !!p.mq135_calibrated : null
+  const mq2Calibrated = isV15Packet ? false : (p.mq2_calibrated !== undefined ? !!p.mq2_calibrated : null)
+  const mq135Calibrated = isV15Packet
+    ? (p.mq135_calibrated === true || (gasWarm === true && num(p.mq135_ppm) != null && num(p.mq135_ppm) > 0))
+    : (p.mq135_calibrated !== undefined ? !!p.mq135_calibrated : null)
   const mq2Ppm =
     mq2Calibrated && gasWarm !== false && num(p.mq2_ppm) != null && num(p.mq2_ppm) > 0
       ? num(p.mq2_ppm)
@@ -298,6 +335,8 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
     aqi: num(p.aqi),
     loadVoltage: loadSupplyVoltage,
     safety: safety || null,
+    reason: typeof p.reason === 'string' && p.reason ? p.reason : null,
+    latched: typeof p.latched === 'boolean' ? p.latched : null,
     opDirection: op || null,
     resistance: resistanceValue,
     resistanceMeasurable: currentAmps >= 0.05,
@@ -368,6 +407,14 @@ export function normalizeEsp32Packet(packet, { now = Date.now() } = {}) {
       source: dhtSource,
       dht_ok: dhtOkFlag,
       updatedAt: sensorUpdatedAt,
+      weather:
+        dhtSource === 'EXTERNAL_REFERENCE'
+          ? {
+              provider: p.weather_source || 'OpenWeatherMap',
+              location: p.weather_city || null,
+              observedAt: sensorUpdatedAt,
+            }
+          : null,
     },
     dV_dt: num(p.dV_dt),
     dT_dt: num(p.dT_dt),

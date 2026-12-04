@@ -203,11 +203,12 @@ export default function Dashboard() {
   const rawSafety = isDisconnected
     ? 'DISCONNECTED'
     : (data?.battery?.safety ?? data?.safety ?? 'SAFE').toUpperCase()
+  const isCriticalOrEmergency = rawSafety === 'CRITICAL' || rawSafety === 'EMERGENCY'
   const isSensorFault =
     !isDisconnected &&
+    !isCriticalOrEmergency &&
     (rawSafety === 'SENSOR_FAULT' ||
       data?.ina_ok === false ||
-      data?.dht_ok === false ||
       data?.battery?.ina_ok === false)
   const safety = isSensorFault ? 'SENSOR_FAULT' : rawSafety
 

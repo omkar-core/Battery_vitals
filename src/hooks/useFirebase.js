@@ -12,13 +12,17 @@ function snapshotSignature(val) {
   return JSON.stringify([
     val.timestamp ?? null,
     val.uptimeMs ?? null,
-    val.batteryVoltage ?? val.voltage ?? null,
+    val.voltage ?? null,
+    val.batteryVoltage ?? null,
     val.loadSupplyVoltage ?? val.busVoltage ?? null,
     val.current ?? null,
     val.temperature ?? null,
     val.humidity ?? null,
-    val.mq2_adc ?? val.mq2 ?? null,
-    val.mq135_adc ?? val.mq135 ?? null,
+    val.mq2 ?? null,
+    val.mq2_adc ?? null,
+    val.mq135 ?? null,
+    val.mq135_adc ?? null,
+    val.free_heap ?? null,
   ])
 }
 
