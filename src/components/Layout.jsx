@@ -21,7 +21,7 @@ import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
 import useTabTitle from '../hooks/useTabTitle'
 import styles from './layout.module.css'
 
-function LayoutInner({ children, connected, mode, lastSeen, data }) {
+function LayoutInner({ children, connected, mode, lastSeen, data, onTimeRangeChange }) {
   const { markAllRead } = useNotifications()
 
   // L18 - Browser tab shows a live SOC summary (🔋 NN% | Battery Vital).
@@ -104,7 +104,7 @@ function LayoutInner({ children, connected, mode, lastSeen, data }) {
       <Breadcrumbs />
 
       {/* 3. Page-Specific Contextual Action Bar */}
-      <ContextualActions onRefresh={() => window.location.reload()} />
+      <ContextualActions onRefresh={() => window.location.reload()} onTimeRangeChange={onTimeRangeChange} />
 
       {/* 4. Main Page Body */}
       <main className={styles.main}>

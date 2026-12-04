@@ -60,7 +60,7 @@ export default function Analytics() {
       value: isDisconnected ? '0.00' : formatNumber(current, 2),
       unit: 'A',
       color: isDisconnected ? 'var(--text-muted)' : (current < 0 ? 'var(--state-critical)' : 'var(--state-safe)'),
-      subtext: isDisconnected ? 'Standby' : (current < 0 ? 'Discharging' : 'Charging'),
+      subtext: isDisconnected ? 'Standby' : (current > 0.05 ? 'Discharging' : current < -0.05 ? 'Charging' : 'Idle'),
     },
     {
       title: 'Cell Temp',

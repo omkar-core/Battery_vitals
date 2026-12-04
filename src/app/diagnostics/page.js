@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Layout from '../../components/Layout'
 import MetricCard from '../../components/MetricCard'
 import { useRealTimeData } from '../../hooks/useRealTimeData'
+import { authHeaders as headerAuth } from '../../lib/clientToken'
 import {
   formatNumber,
   formatUptime,
@@ -19,6 +20,7 @@ export default function DiagnosticsPage() {
   const [copied, setCopied] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [aiTroubleshootResult, setAiTroubleshootResult] = useState(null)
+  const [aiTroubleshootError, setAiTroubleshootError] = useState(null)
   const [aiTroubleshootLoading, setAiTroubleshootLoading] = useState(false)
   const [calibrating, setCalibrating] = useState(false)
   const [calResult, setCalResult] = useState(null)
@@ -27,14 +29,22 @@ export default function DiagnosticsPage() {
     setCalibrating(true)
     setCalResult(null)
     try {
-      if (!data?.batteryId) return
-    const res = await fetch('/api/battery/calibrate', {
+      const batteryId = data?.batteryId || data?.battery?.batteryId
+      if (!batteryId) {
+        setCalResult({ error: 'Connect live ESP32 telemetry before calibrating.' })
+        return
+      }
+      const res = await fetch('/api/battery/calibrate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ batteryId: data.batteryId }),
+        headers: { 'Content-Type': 'application/json', ...headerAuth() },
+        body: JSON.stringify({ batteryId }),
       })
-      const json = await res.json()
-      setCalResult(json)
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setCalResult({ error: json?.error || `Calibration failed (HTTP ${res.status})` })
+      } else {
+        setCalResult(json)
+      }
     } catch (e) {
       setCalResult({ error: e.message })
     } finally {
@@ -43,30 +53,41 @@ export default function DiagnosticsPage() {
   }
 
   const handleRunTroubleshoot = async () => {
-    if (!data?.batteryId) return
+    const batteryId = data?.batteryId || data?.battery?.batteryId
+    if (!batteryId) {
+      setAiTroubleshootError('Connect live ESP32 telemetry first.')
+      return
+    }
     setAiTroubleshootLoading(true)
+    setAiTroubleshootError(null)
     try {
       const res = await fetch('/api/ai/root-cause', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headerAuth() },
         body: JSON.stringify({
-          batteryId: data.batteryId,
+          batteryId,
           eventSeverity: (data?.ina_ok === false || data?.dht_ok === false) ? 'CRITICAL' : 'WARNING',
-          telemetryWindow: [
+          telemetrySamples: [
             {
-              voltage: data?.battery?.voltage ?? data?.voltage ?? 0,
-              current: data?.battery?.current ?? data?.current ?? 0,
-              temperature: data?.environment?.temperature ?? data?.temperature ?? 0,
-              gasMq2: data?.gas?.index_mq2 ?? data?.mq2 ?? 0,
-              gasMq135: data?.gas?.index_mq135 ?? data?.mq135 ?? 0,
+              voltage: data?.battery?.voltage ?? data?.batteryVoltage ?? data?.voltage ?? null,
+              current: data?.battery?.current ?? data?.loadCurrent ?? data?.current ?? null,
+              temperature: data?.environment?.temperature ?? data?.temperature ?? null,
+              gasMq2: data?.gas?.index_mq2 ?? data?.mq2_adc ?? data?.mq2 ?? null,
+              gasMq135: data?.gas?.index_mq135 ?? data?.mq135_adc ?? data?.mq135 ?? null,
             }
           ],
         }),
       })
-      const json = await res.json()
-      if (res.ok) setAiTroubleshootResult(json)
+      const json = await res.json().catch(() => ({}))
+      if (res.ok && json?.result) {
+        setAiTroubleshootResult(json.result)
+      } else if (res.ok) {
+        setAiTroubleshootResult(json)
+      } else {
+        setAiTroubleshootError(json?.error || `Troubleshooting failed (HTTP ${res.status})`)
+      }
     } catch (e) {
-      console.warn('Troubleshoot run failed:', e)
+      setAiTroubleshootError(e.message || 'Troubleshoot request failed')
     } finally {
       setAiTroubleshootLoading(false)
     }
@@ -105,10 +126,12 @@ export default function DiagnosticsPage() {
   const wifiBars = rssiToBars(net.rssi)
 
   // Sensor status assessments (only claim a status when real data exists)
-  const inaStatus = data?.ina_ok == null ? '--' : data.ina_ok ? 'OK' : 'FAULT'
-  const dhtStatus = data?.dht_ok == null ? '--' : data.dht_ok ? 'OK' : 'FAULT'
-  const mq2Status = data?.gas?.warm ? 'WARM' : data?.gas?.index_mq2 != null ? 'OK' : '--'
-  const mq135Status = data?.gas?.warm ? 'WARM' : data?.gas?.index_mq135 != null ? 'OK' : '--'
+  const gasWarmFlag = data?.gas_warm ?? data?.gas?.warm
+  const gasIsWarming = gasWarmFlag === false
+  const inaStatus = !data ? '--' : data?.ina_ok == null ? '--' : data.ina_ok ? 'OK' : 'FAULT'
+  const dhtStatus = !data ? '--' : data?.dht_ok == null ? '--' : data.dht_ok ? 'OK' : 'FAULT'
+  const mq2Status = !data ? '--' : gasIsWarming ? 'WARM' : (data?.gas?.index_mq2 ?? data?.mq2_adc ?? data?.mq2) != null ? 'OK' : '--'
+  const mq135Status = !data ? '--' : gasIsWarming ? 'WARM' : (data?.gas?.index_mq135 ?? data?.mq135_adc ?? data?.mq135) != null ? 'OK' : '--'
 
   const copyJson = () => {
     if (!data) return
@@ -438,8 +461,8 @@ export default function DiagnosticsPage() {
                 <span>🔥</span> MQ-2 Analog ADC
               </span>
               <div style={{ display: 'flex', gap: 4 }}>
-                <span className="chip" style={{ fontSize: 9.5, color: data?.gas?.warm ? '#FFD60A' : '#38BDF8' }}>
-                  Conf: {data?.sensor_confidence?.mq || (data?.gas?.warm ? 'LOW' : 'HIGH')}
+                <span className="chip" style={{ fontSize: 9.5, color: !data ? 'var(--text-muted)' : gasIsWarming ? '#FFD60A' : '#38BDF8' }}>
+                  Conf: {!data ? '--' : data?.sensor_confidence?.mq || (gasIsWarming ? 'LOW' : 'HIGH')}
                 </span>
                 <span className="chip" style={{ color: mq2Status === 'OK' ? '#00E8A0' : '#FFD60A' }}>
                   {mq2Status}
@@ -450,9 +473,9 @@ export default function DiagnosticsPage() {
               Combustible Gas, LPG, Smoke &amp; Hydrogen
             </div>
             <div style={{ marginTop: 8, fontSize: 12, fontFamily: 'var(--mono)' }}>
-              Raw ADC: <strong>{data?.gas?.index_mq2 != null ? `${Math.round(data.gas.index_mq2)} ADC` : data?.mq2 != null ? `${Math.round(data.mq2)} ADC` : '--'}</strong>
+              Raw ADC: <strong>{data?.gas?.index_mq2 != null ? `${Math.round(data.gas.index_mq2)} ADC` : (data?.mq2_adc ?? data?.mq2) != null ? `${Math.round(data.mq2_adc ?? data.mq2)} ADC` : '--'}</strong>
               <br />
-              Status: <strong>{data?.gas?.warm ? 'Heater Warming' : data?.gas?.status_mq2 || '--'}</strong>
+              Status: <strong>{!data ? '--' : gasIsWarming ? 'Heater Warming' : data?.gas?.status_mq2 || 'OK'}</strong>
             </div>
           </div>
 
@@ -470,8 +493,8 @@ export default function DiagnosticsPage() {
                 <span>🌫️</span> MQ-135 Analog ADC
               </span>
               <div style={{ display: 'flex', gap: 4 }}>
-                <span className="chip" style={{ fontSize: 9.5, color: data?.gas?.warm ? '#FFD60A' : '#38BDF8' }}>
-                  Conf: {data?.sensor_confidence?.mq || (data?.gas?.warm ? 'LOW' : 'HIGH')}
+                <span className="chip" style={{ fontSize: 9.5, color: !data ? 'var(--text-muted)' : gasIsWarming ? '#FFD60A' : '#38BDF8' }}>
+                  Conf: {!data ? '--' : data?.sensor_confidence?.mq || (gasIsWarming ? 'LOW' : 'HIGH')}
                 </span>
                 <span className="chip" style={{ color: mq135Status === 'OK' ? '#00E8A0' : '#FFD60A' }}>
                   {mq135Status}
@@ -482,9 +505,9 @@ export default function DiagnosticsPage() {
               Air Quality, VOCs, NH3, Benzene &amp; CO2
             </div>
             <div style={{ marginTop: 8, fontSize: 12, fontFamily: 'var(--mono)' }}>
-              Raw ADC: <strong>{data?.gas?.index_mq135 != null ? `${Math.round(data.gas.index_mq135)} ADC` : data?.mq135 != null ? `${Math.round(data.mq135)} ADC` : '--'}</strong>
+              Raw ADC: <strong>{data?.gas?.index_mq135 != null ? `${Math.round(data.gas.index_mq135)} ADC` : (data?.mq135_adc ?? data?.mq135) != null ? `${Math.round(data.mq135_adc ?? data.mq135)} ADC` : '--'}</strong>
               <br />
-              Status: <strong>{data?.gas?.warm ? 'Heater Warming' : data?.gas?.status_mq135 || '--'}</strong>
+              Status: <strong>{!data ? '--' : gasIsWarming ? 'Heater Warming' : data?.gas?.status_mq135 || 'OK'}</strong>
             </div>
           </div>
         </div>
@@ -507,30 +530,48 @@ export default function DiagnosticsPage() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
             <div>
-              INA219 I2C Bus: <strong style={{ color: data?.ina_ok === false ? '#FF2D55' : '#00E8A0' }}>{data?.ina_ok === false ? 'FAULT (0x40 NACK)' : 'OK (Ack received)'}</strong>
+              INA219 I2C Bus:{' '}
+              <strong style={{ color: !data ? 'var(--text-muted)' : data?.ina_ok === false ? '#FF2D55' : '#00E8A0' }}>
+                {!data ? 'Awaiting live packet' : data?.ina_ok === false ? 'FAULT (0x40 NACK)' : 'OK (Ack received)'}
+              </strong>
             </div>
             <div>
-              DHT11/22 Line: <strong style={{ color: data?.dht_ok === false ? '#FF2D55' : '#00E8A0' }}>{data?.dht_ok === false ? 'TIMEOUT (Check GPIO)' : 'OK (Active)'}</strong>
+              DHT11/22 Line:{' '}
+              <strong style={{ color: !data ? 'var(--text-muted)' : data?.dht_ok === false ? '#FF2D55' : '#00E8A0' }}>
+                {!data ? 'Awaiting live packet' : data?.dht_ok === false ? 'UNAVAILABLE / TIMEOUT' : 'OK (Active)'}
+              </strong>
             </div>
             <div>
-              MQ Pre-Heat: <strong style={{ color: data?.gas?.warm ? '#FFD60A' : '#00E8A0' }}>{data?.gas?.warm ? 'Preheating (<180s)' : 'Thermalized'}</strong>
+              MQ Pre-Heat:{' '}
+              <strong style={{ color: !data ? 'var(--text-muted)' : gasIsWarming ? '#FFD60A' : '#00E8A0' }}>
+                {!data ? 'Awaiting live packet' : gasIsWarming ? 'Preheating (<180s)' : 'Thermalized'}
+              </strong>
             </div>
             <div>
-              Wi-Fi RSSI: <strong style={{ color: (net.rssi && net.rssi < -80) ? '#FF6B35' : '#00E8A0' }}>{net.rssi != null ? `${net.rssi} dBm` : 'Normal'}</strong>
+              Wi-Fi RSSI:{' '}
+              <strong style={{ color: net.rssi == null ? 'var(--text-muted)' : net.rssi < -80 ? '#FF6B35' : '#00E8A0' }}>
+                {net.rssi != null ? `${net.rssi} dBm` : '--'}
+              </strong>
             </div>
           </div>
+
+          {aiTroubleshootError && (
+            <div style={{ marginTop: 10, padding: '8px 12px', background: 'rgba(255,45,85,0.1)', border: '1px solid rgba(255,45,85,0.3)', borderRadius: 8, color: '#FF6B8B', fontSize: 12 }}>
+              ⚠️ {aiTroubleshootError}
+            </div>
+          )}
 
           {aiTroubleshootResult && (
             <div style={{ marginTop: 12, padding: 12, background: 'var(--bg-canvas)', borderRadius: 8, borderLeft: '3px solid #BF5AF2', border: '1px solid var(--border)' }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: '#BF5AF2', marginBottom: 4 }}>
-                Root-Cause Hypothesis (Confidence: {aiTroubleshootResult.confidence || '88%'})
+                Root-Cause Hypothesis{aiTroubleshootResult.confidence != null ? ` (Confidence: ${aiTroubleshootResult.confidence})` : ''}
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--text-primary)', lineHeight: 1.5 }}>
-                {aiTroubleshootResult.hypothesis}
+                {aiTroubleshootResult.root_cause || aiTroubleshootResult.hypothesis || aiTroubleshootResult.summary || JSON.stringify(aiTroubleshootResult)}
               </div>
-              {aiTroubleshootResult.recommendedInspection && (
+              {(aiTroubleshootResult.recommendedInspection || aiTroubleshootResult.corrective_actions?.[0]) && (
                 <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 6 }}>
-                  👉 Inspection: {aiTroubleshootResult.recommendedInspection}
+                  👉 Inspection: {aiTroubleshootResult.recommendedInspection || aiTroubleshootResult.corrective_actions[0]}
                 </div>
               )}
             </div>

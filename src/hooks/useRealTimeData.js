@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import { useFirebase } from './useFirebase'
 import { authHeaders as headerAuth } from '../lib/clientToken'
 import { isMockTelemetryPacket } from '../lib/esp32'
@@ -45,6 +45,8 @@ export function useRealTimeData(batteryId) {
   const [mode, setMode] = useState('poll')
   const [error, setError] = useState(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const [telemetryCount, setTelemetryCount] = useState(0)
+  const lastPacketSigRef = useRef(null)
 
   // Periodic clock tick so disconnection is detected promptly if ESP32 stops streaming
   useEffect(() => {
@@ -58,11 +60,15 @@ export function useRealTimeData(batteryId) {
       setData(null)
       setHistory([])
       setConnected(false)
+      setTelemetryCount(0)
+      lastPacketSigRef.current = null
       return
     }
 
     setData(null)
     setConnected(false)
+    setTelemetryCount(0)
+    lastPacketSigRef.current = null
 
     let active = true
     async function loadInitialHistory() {
@@ -120,6 +126,11 @@ export function useRealTimeData(batteryId) {
   useEffect(() => {
     if (noDevice) return
     if (firebaseConnected && firebaseData && !isMockTelemetryPacket(firebaseData)) {
+      const sig = `${firebaseData.timestamp ?? firebaseData.receivedAt ?? ''}|${firebaseData.uptime ?? ''}|${firebaseData.batteryVoltage ?? firebaseData.voltage ?? ''}|${firebaseData.loadCurrent ?? firebaseData.current ?? ''}`
+      if (sig !== lastPacketSigRef.current) {
+        lastPacketSigRef.current = sig
+        setTelemetryCount((c) => c + 1)
+      }
       setMode('firebase')
       setConnected(true)
       setError(null)
@@ -128,6 +139,8 @@ export function useRealTimeData(batteryId) {
     } else if (!firebaseConnected && mode === 'firebase') {
       setConnected(false)
       setData(null)
+      setTelemetryCount(0)
+      lastPacketSigRef.current = null
     }
   }, [firebaseConnected, firebaseData, noDevice, appendHistory, mode])
 
@@ -157,6 +170,11 @@ export function useRealTimeData(batteryId) {
           Number.isFinite(Number(ts)) &&
           Date.now() - Number(ts) <= LIVE_TIMEOUT_MS
         if (active && isFreshLive) {
+          const sig = `${d.timestamp ?? d.receivedAt ?? ts ?? ''}|${d.uptime ?? ''}|${d.batteryVoltage ?? d.voltage ?? ''}|${d.loadCurrent ?? d.current ?? ''}`
+          if (sig !== lastPacketSigRef.current) {
+            lastPacketSigRef.current = sig
+            setTelemetryCount((c) => c + 1)
+          }
           setData(d)
           setConnected(true)
           setError(null)
@@ -165,6 +183,8 @@ export function useRealTimeData(batteryId) {
         } else if (active) {
           setConnected(false)
           setData(null)
+          setTelemetryCount(0)
+          lastPacketSigRef.current = null
         }
       } catch (e) {
         if (active) {
@@ -226,6 +246,8 @@ export function useRealTimeData(batteryId) {
     error: noDevice ? 'No battery device selected. Use the device switcher to select a device.' : error,
     lastSeen: isDisconnected ? null : lastSeen,
     isDisconnected,
+    telemetryCount: noDevice || isDisconnected ? 0 : telemetryCount,
+    batteryId: noDevice ? null : activeId,
     sendControl,
   }
 }

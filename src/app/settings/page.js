@@ -178,6 +178,24 @@ function SettingsInner() {
     setTimeout(() => setSavedSuccess(false), 2500)
   }
 
+  useEffect(() => {
+    const onToolbarAction = (event) => {
+      const action = event?.detail?.action
+      if (action === 'save') {
+        handleSaveAll(config)
+      } else if (action === 'reset') {
+        saveSettings(DEFAULT_SETTINGS)
+        addNotification({
+          type: 'warning',
+          title: 'Settings Reset',
+          message: 'All parameters reverted to factory default thresholds.',
+        })
+      }
+    }
+    window.addEventListener('bv:settings-action', onToolbarAction)
+    return () => window.removeEventListener('bv:settings-action', onToolbarAction)
+  })
+
 
 
   const applyInterval = () => {

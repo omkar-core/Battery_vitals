@@ -7,6 +7,7 @@ import ChatWidget from '../../components/ai/ChatWidget'
 import FailureForecast from '../../components/ai/FailureForecast'
 import WhyExplainerModal from '../../components/WhyExplainerModal'
 import Link from 'next/link'
+import { authHeaders as headerAuth } from '../../lib/clientToken'
 
 export default function AIPage() {
   const [batteries, setBatteries] = useState([])
@@ -33,7 +34,7 @@ export default function AIPage() {
     let cancelled = false
     async function loadBatteries() {
       try {
-        const batRes = await fetch('/api/battery/my-batteries')
+        const batRes = await fetch('/api/battery/my-batteries', { headers: headerAuth() })
         const batData = await batRes.json()
         if (!cancelled && batData.batteries) {
           setBatteries(batData.batteries)
@@ -61,7 +62,7 @@ export default function AIPage() {
           return
         }
 
-        const ctxRes = await fetch(`/api/ai/chat?batteryId=${selectedBatteryId}`)
+        const ctxRes = await fetch(`/api/ai/chat?batteryId=${encodeURIComponent(selectedBatteryId)}`, { headers: headerAuth() })
         if (ctxRes.status === 429) {
           const retryAfter = ctxRes.headers.get('Retry-After')
           await handleRateLimit('chat', retryAfter ? parseInt(retryAfter, 10) : null)
@@ -76,7 +77,7 @@ export default function AIPage() {
           return
         }
 
-        const hsRes = await fetch(`/api/ai/health-summary?batteryId=${selectedBatteryId}`)
+        const hsRes = await fetch(`/api/ai/health-summary?batteryId=${encodeURIComponent(selectedBatteryId)}`, { headers: headerAuth() })
         if (hsRes.status === 429) {
           const retryAfter = hsRes.headers.get('Retry-After')
           await handleRateLimit('health-summary', retryAfter ? parseInt(retryAfter, 10) : null)

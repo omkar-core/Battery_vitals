@@ -11,10 +11,6 @@ import {
   Save,
   RotateCcw,
   CheckCircle2,
-  ZoomIn,
-  ZoomOut,
-  Radio,
-  Download,
   FileSpreadsheet,
 } from 'lucide-react'
 import { useNotifications } from '../context/NotificationContext'
@@ -26,7 +22,6 @@ export default function ContextualActions({ onRefresh, onTimeRangeChange }) {
 
   const [timeRange, setTimeRange] = useState('1h')
   const [savingConfig, setSavingConfig] = useState(false)
-  const [liveMode, setLiveMode] = useState(true)
   const [alertsFilter, setAlertsFilter] = useState('all')
 
   const handleExportPDF = () => {
@@ -41,43 +36,13 @@ export default function ContextualActions({ onRefresh, onTimeRangeChange }) {
 
   const handleSaveConfiguration = () => {
     setSavingConfig(true)
-
-    // Multi-step progress saving notification as specified in instruction #10:
-    // "1/3 Validating configuration... ✓" -> "2/3 Uploading to Firebase... ⟳" -> "3/3 Notifying ESP32... ✓"
-    addNotification({
-      title: 'Saving Configuration',
-      message: '1/3 Validating configuration rules... ✓',
-      type: 'info',
-      duration: 3000,
-    })
-
-    setTimeout(() => {
-      addNotification({
-        title: 'Syncing to Cloud',
-        message: '2/3 Uploading settings to Firebase Realtime Database... ⟳',
-        type: 'info',
-        duration: 3000,
-      })
-    }, 1200)
-
-    setTimeout(() => {
-      addNotification({
-        title: 'Configuration Saved',
-        message: '3/3 Notifying ESP32 edge hardware... ✓ All parameters applied.',
-        type: 'success',
-        duration: 6000,
-      })
-      setSavingConfig(false)
-    }, 2500)
+    window.dispatchEvent(new CustomEvent('bv:settings-action', { detail: { action: 'save' } }))
+    setTimeout(() => setSavingConfig(false), 1200)
   }
 
   const handleResetDefaults = () => {
     if (confirm('Are you sure you want to reset all battery parameters to factory defaults?')) {
-      addNotification({
-        title: 'Settings Reset',
-        message: 'All parameters reverted to factory default thresholds.',
-        type: 'warning',
-      })
+      window.dispatchEvent(new CustomEvent('bv:settings-action', { detail: { action: 'reset' } }))
     }
   }
 
@@ -213,39 +178,14 @@ export default function ContextualActions({ onRefresh, onTimeRangeChange }) {
       <div className={styles.contextActionBar}>
         <div className={styles.contextActionGroup}>
           <button
-            className={`${styles.contextPillBtn} ${liveMode ? styles.contextPillBtnActive : ''}`}
-            onClick={() => setLiveMode(!liveMode)}
-          >
-            <Radio size={12} color={liveMode ? '#00E8A0' : 'inherit'} />
-            <span>{liveMode ? 'Live Mode: ON' : 'Live Mode: PAUSED'}</span>
-          </button>
-          <button
-            className={styles.contextPillBtn}
+            className={styles.contextOutlineBtn}
             onClick={() => {
-              addNotification({
-                title: 'Graph Zoomed',
-                message: 'Expanded resolution to 10-second intervals.',
-                type: 'info',
-                duration: 2000,
-              })
+              if (onRefresh) onRefresh()
+              else window.location.reload()
             }}
           >
-            <ZoomIn size={12} />
-            <span>Zoom In</span>
-          </button>
-          <button
-            className={styles.contextPillBtn}
-            onClick={() => {
-              addNotification({
-                title: 'Graph Zoomed Out',
-                message: 'Aggregated view to hourly intervals.',
-                type: 'info',
-                duration: 2000,
-              })
-            }}
-          >
-            <ZoomOut size={12} />
-            <span>Zoom Out</span>
+            <RefreshCw size={12} />
+            <span>Refresh Live Data</span>
           </button>
         </div>
 
@@ -256,7 +196,7 @@ export default function ContextualActions({ onRefresh, onTimeRangeChange }) {
             title="Download CSV Telemetry Readings"
           >
             <FileSpreadsheet size={13} />
-            <span>Download CSV</span>
+            <span>Export Telemetry</span>
           </a>
         </div>
       </div>

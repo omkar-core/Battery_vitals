@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import Link from 'next/link'
 import Layout from '../components/Layout'
 import MetricCard from '../components/MetricCard'
@@ -20,7 +20,9 @@ import SkeletonLoader, { SkeletonMetric, SkeletonChart, SkeletonControl, Skeleto
 import { useRealTimeData } from '../hooks/useRealTimeData'
 import { useAI } from '../hooks/useAI'
 import { useActiveProfile } from '../hooks/useActiveProfile'
+import { useAuth } from '../hooks/useAuth'
 import { authHeaders } from '../lib/clientToken'
+import { isMockTelemetryPacket } from '../lib/esp32'
 import {
   bhiStatus,
   safetyColor,
@@ -37,15 +39,22 @@ import styles from '../styles/dashboard.module.css'
 
 const CIRC = 2 * Math.PI * 82
 
+const AUTO_AI_INTERVAL = 12
+const TIME_RANGE_MINUTES = { '1h': 60, '6h': 360, '24h': 1440, '7d': 10080 }
+
 export default function Dashboard() {
-  const { data, history, connected, mode, error, isDisconnected: hookDisconnected, sendControl } = useRealTimeData()
-  const { analysis, diagnostic, loading, analysisError, runAnalysis } = useAI()
+  const { data, history, connected, mode, error, isDisconnected: hookDisconnected, telemetryCount, batteryId: activeBatteryId, sendControl } = useRealTimeData()
+  const { analysis, diagnostic, loading, analysisError, lastAnalyzedAt, runAnalysis, fetchLatestDiagnostic } = useAI()
+  const { user, token } = useAuth()
   const { voltageBand } = useActiveProfile(data?.batteryId || data?.battery?.batteryId)
   const [commands, setCommands] = useState({ auto_mode: true })
   const [alerts, setAlerts] = useState([])
   const [alertsLoading, setAlertsLoading] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(false)
   const [lastChimeTs, setLastChimeTs] = useState(0)
+  const [rangeHistory, setRangeHistory] = useState(null)
+  const lastAutoCountRef = useRef(0)
+  const lastAutoRunAtRef = useRef(0)
 
   useEffect(() => {
     fetch('/api/control', { headers: authHeaders() })
@@ -97,26 +106,66 @@ export default function Dashboard() {
     return row || {}
   }, [data])
 
-  const handleAnalyze = (form) => {
+  const handleAnalyze = useCallback((form) => {
     const payload = form && Object.keys(form).length > 0 ? form : {
-      batteryId: data?.batteryId || data?.battery?.batteryId || 'BAT001',
+      batteryId: data?.batteryId || data?.battery?.batteryId || activeBatteryId || 'BAT001',
       voltage: live.voltage,
+      batteryVoltage: data?.batteryVoltage ?? live.voltage,
+      loadSupplyVoltage: data?.loadSupplyVoltage ?? live.loadSupplyVoltage,
       current: live.current,
+      loadCurrent: data?.loadCurrent ?? live.current,
+      power: live.power,
+      loadPower: data?.loadPower ?? live.power,
+      shuntVoltage_mV: data?.shuntVoltage_mV,
       temperature: live.temperature,
       humidity: live.humidity,
       gasMq2: live.gasMq2,
       gasMq135: live.gasMq135,
+      mq2_adc: data?.mq2_adc ?? live.gasMq2,
+      mq135_adc: data?.mq135_adc ?? live.gasMq135,
+      dht_source: data?.dht_source,
+      ina_ok: data?.ina_ok,
+      dht_ok: data?.dht_ok,
+      gas_warm: data?.gas_warm,
       soc: live.soc,
       soh: live.soh,
       bhi: live.bhi,
       safety: live.safety || 'SAFE',
-      power: live.power,
       resistance: live.resistance,
     }
-    runAnalysis({ payload })
-  }
+    return runAnalysis({ payload })
+  }, [data, activeBatteryId, live, runAnalysis])
 
-  const sparkRows = useMemo(() => normalizeTelemetry(history).slice(-24), [history])
+  // Fetch latest saved diagnostic on battery selection / connect
+  useEffect(() => {
+    if (activeBatteryId) {
+      fetchLatestDiagnostic(activeBatteryId)
+    }
+  }, [activeBatteryId, fetchLatestDiagnostic])
+
+  // Time-range switching from top contextual bar (1h / 6h / 24h / 7d)
+  const handleTimeRangeChange = useCallback(async (range) => {
+    if (range === '1h') {
+      setRangeHistory(null)
+      return
+    }
+    const minutes = TIME_RANGE_MINUTES[range] || 60
+    const limit = minutes >= 1440 ? 250 : 120
+    try {
+      const targetId = activeBatteryId || 'BAT001'
+      const res = await fetch(`/api/history?batteryId=${encodeURIComponent(targetId)}&minutes=${minutes}&limit=${limit}`)
+      if (res.ok) {
+        const json = await res.json()
+        const rows = Array.isArray(json.data) ? json.data.filter((row) => !isMockTelemetryPacket(row)) : []
+        setRangeHistory(rows)
+      }
+    } catch (e) {
+      // Keep current history on transient network error
+    }
+  }, [activeBatteryId])
+
+  const effectiveHistory = rangeHistory ?? history
+  const sparkRows = useMemo(() => normalizeTelemetry(effectiveHistory).slice(-24), [effectiveHistory])
   const sparkData = useMemo(() => sparkRows, [sparkRows])
 
   const lastSeen = data?.timestamp || data?.receivedAt || data?.ts
@@ -135,19 +184,35 @@ export default function Dashboard() {
     return false
   }, [hookDisconnected, connected, data, connState.state])
 
+  // Automatically trigger AI analysis every 12 live ESP32 telemetry updates
+  useEffect(() => {
+    if (isDisconnected || !data || telemetryCount <= 0) {
+      if (isDisconnected) lastAutoCountRef.current = 0
+      return
+    }
+    if (!token && !user) return
+    if (telemetryCount % AUTO_AI_INTERVAL !== 0) return
+    if (telemetryCount === lastAutoCountRef.current) return
+    if (loading || Date.now() - lastAutoRunAtRef.current < 15000) return
+
+    lastAutoCountRef.current = telemetryCount
+    lastAutoRunAtRef.current = Date.now()
+    handleAnalyze()
+  }, [isDisconnected, data, telemetryCount, token, user, loading, handleAnalyze])
+
   const bhi = isDisconnected ? null : live.bhi
   const bhiLocal = bhiStatus(bhi)
-  const voltage = isDisconnected ? 0 : (live.voltage != null ? live.voltage : 0)
-  const current = isDisconnected ? 0 : (live.current != null ? live.current : 0)
-  const power = isDisconnected ? 0 : (live.power != null ? live.power : (voltage != null && current != null ? Number((voltage * current).toFixed(3)) : 0))
-  const soc = isDisconnected ? 0 : (live.soc != null ? live.soc : 0)
+  const voltage = isDisconnected ? null : live.voltage
+  const current = isDisconnected ? null : live.current
+  const power = isDisconnected ? null : (live.power != null ? live.power : (voltage != null && current != null ? Number((voltage * current).toFixed(3)) : null))
+  const soc = isDisconnected ? null : live.soc
   const soh = isDisconnected ? null : live.soh
   const resistance = isDisconnected ? null : live.resistance
   const temperature = isDisconnected ? null : live.temperature
   const humidity = isDisconnected ? null : live.humidity
-  const gasMq2 = isDisconnected ? 0 : (live.gasMq2 != null ? live.gasMq2 : 0)
-  const gasMq135 = isDisconnected ? 0 : (live.gasMq135 != null ? live.gasMq135 : 0)
-  const cycles = isDisconnected ? 0 : (live.cycles != null ? live.cycles : 0)
+  const gasMq2 = isDisconnected ? null : live.gasMq2
+  const gasMq135 = isDisconnected ? null : live.gasMq135
+  const cycles = isDisconnected ? null : live.cycles
   const efficiency = isDisconnected ? null : live.efficiency
   const rul = isDisconnected ? null : live.rul
   const inferred = isDisconnected ? null : (data?.inferredBattery || data?.battery?.inferredBattery || live?.inferredBattery)
@@ -157,12 +222,12 @@ export default function Dashboard() {
   const tickerItems = useMemo(() => {
     if (isDisconnected) {
       return [
-        { key: 'v', label: 'VOLT', value: '0.00V', delta: null, deltaText: '' },
-        { key: 'i', label: 'CURR', value: '0.00A (0.0mA)', delta: null, deltaText: '' },
-        { key: 'p', label: 'PWR', value: '0.00W (0.0mW)', delta: null, deltaText: '' },
-        { key: 's', label: 'SOC', value: '0%', delta: null, deltaText: '' },
-        { key: 't', label: 'TEMP', value: 'N/A', delta: null, deltaText: '' },
-        { key: 'bhi', label: 'BHI', value: 'N/A', delta: null, deltaText: '' },
+        { key: 'v', label: 'VOLT', value: '--', delta: null, deltaText: '' },
+        { key: 'i', label: 'CURR', value: '--', delta: null, deltaText: '' },
+        { key: 'p', label: 'PWR', value: '--', delta: null, deltaText: '' },
+        { key: 's', label: 'SOC', value: '--', delta: null, deltaText: '' },
+        { key: 't', label: 'TEMP', value: '--', delta: null, deltaText: '' },
+        { key: 'bhi', label: 'BHI', value: '--', delta: null, deltaText: '' },
       ]
     }
     const prev = sparkRows[sparkRows.length - 2] || {}
@@ -305,7 +370,7 @@ export default function Dashboard() {
       : styles.safety_safe
 
   return (
-    <Layout connected={connected} mode={mode} lastSeen={lastSeen} data={data}>
+    <Layout connected={connected} mode={mode} lastSeen={lastSeen} data={data} onTimeRangeChange={handleTimeRangeChange}>
       {/* L4 - Live data ticker strip */}
       <DataTicker items={tickerItems} />
 
@@ -578,7 +643,7 @@ export default function Dashboard() {
 
       {/* L1 - Energy flow strip */}
       <div className={styles.energyFlowRow}>
-        <EnergyFlow op={op} current={current} power={power} />
+        <EnergyFlow op={op} current={current ?? 0} power={power ?? 0} />
       </div>
 
       {/* Dedicated electrical measurements from the INA219 */}
@@ -733,7 +798,7 @@ export default function Dashboard() {
         <div className={styles.instrumentCard}>
           <NeedleGauge
             label="Battery Current"
-            value={current}
+            value={current ?? 0}
             min={-20}
             max={20}
             unit=" A"
@@ -764,7 +829,7 @@ export default function Dashboard() {
 
       {/* Bento: Live Sensor Trends + Quick Controls */}
       <div className={styles.bento}>
-        <LiveChart data={history} />
+        <LiveChart data={effectiveHistory} />
         <div className={styles.bentoRight}>
           <div className={styles.grid2} style={{ gridTemplateColumns: '1fr', marginBottom: 0 }}>
             <ControlPanel commands={activeControlState} onCommand={handleControl} batteryState={safety} />
@@ -773,7 +838,7 @@ export default function Dashboard() {
       </div>
 
       {/* L5 - Recent Telemetry History & Live Data Feed (Last 10-20 frames) */}
-      <RecentTelemetryFeed history={history} connected={connected && !isDisconnected} lastSeen={lastSeen} />
+      <RecentTelemetryFeed history={effectiveHistory} connected={connected && !isDisconnected} lastSeen={lastSeen} />
 
       {/* Bottom Bento: Gemini AI Insights + Live Alert Center Feed */}
       <div className={styles.grid2}>
@@ -781,9 +846,16 @@ export default function Dashboard() {
           analysis={analysis}
           result={diagnostic}
           telemetry={isDisconnected ? null : live}
+          connected={!isDisconnected}
           loading={loading}
           onAnalyze={handleAnalyze}
           error={analysisError}
+          autoStatus={{
+            count: telemetryCount,
+            interval: AUTO_AI_INTERVAL,
+            lastAnalyzedAt,
+            authenticated: Boolean(token || user),
+          }}
         />
         <div className={styles.alertsRow}>
           <AlertsList alerts={alerts} loading={alertsLoading} />

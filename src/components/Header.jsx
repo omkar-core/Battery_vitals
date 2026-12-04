@@ -429,17 +429,6 @@ export default function Header({
                     <div className={styles.dropdownItemDesc}>NASA dataset validation &amp; baseline models</div>
                   </div>
                 </Link>
-                <Link
-                  href="/demo"
-                  className={styles.dropdownMenuItem}
-                  onClick={() => setActiveDropdown(null)}
-                >
-                  <span style={{ fontSize: 16 }}>🏆</span>
-                  <div>
-                    <div className={styles.dropdownItemTitle}>Competition Guided Tour</div>
-                    <div className={styles.dropdownItemDesc}>5-step interactive judge presentation</div>
-                  </div>
-                </Link>
               </div>
             )}
           </div>
@@ -855,9 +844,6 @@ export default function Header({
                 </Link>
                 <Link href="/validation" className={styles.mobileNavLink} onClick={() => setMobileMenuOpen(false)}>
                   <span>🔬</span> <span>Prognostics Benchmark</span>
-                </Link>
-                <Link href="/demo" className={styles.mobileNavLink} onClick={() => setMobileMenuOpen(false)}>
-                  <span>🏆</span> <span>Competition Guided Tour</span>
                 </Link>
               </div>
 

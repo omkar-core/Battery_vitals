@@ -1,5 +1,5 @@
 'use client'
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { authHeaders as headerAuth } from '../lib/clientToken'
 
 // AI hook: structured diagnostics via the Battery Intelligence Engine, plus
@@ -11,6 +11,9 @@ export function useAI() {
   const [diagnostic, setDiagnostic] = useState(null)
   const [diagnosticLoading, setDiagnosticLoading] = useState(false)
   const [diagnosticError, setDiagnosticError] = useState(null)
+  const [lastAnalyzedAt, setLastAnalyzedAt] = useState(null)
+  const abortControllersRef = useRef({})
+  const backoffUntilRef = useRef({})
 
   // Pre-load latest verified diagnostic on mount if available
   useEffect(() => {
@@ -31,8 +34,41 @@ export function useAI() {
     }
   }, [])
 
+  // Read-only latest persisted diagnostic lookup (works even before auth sign-in).
+  const fetchLatestDiagnostic = useCallback(async (batteryId = 'BAT001') => {
+    try {
+      const res = await fetch(`/api/ai/latest?batteryId=${encodeURIComponent(batteryId)}`)
+      if (!res.ok) return null
+      const data = await res.json()
+      if (data?.diagnostic?.result) {
+        setDiagnostic((prev) => prev || data.diagnostic.result)
+        if (data.diagnostic.createdAt) {
+          setLastAnalyzedAt((prev) => prev || data.diagnostic.createdAt)
+        }
+        return data.diagnostic
+      }
+      return null
+    } catch (e) {
+      return null
+    }
+  }, [])
+
   // Legacy single-reading analysis (dashboard + custom input).
   const runAnalysis = useCallback(async ({ batteryId = 'BAT001', analysisType = 'current', payload = null } = {}) => {
+    const backoffUntil = backoffUntilRef.current.analyze || 0
+    if (Date.now() < backoffUntil) {
+      const waitSec = Math.max(1, Math.ceil((backoffUntil - Date.now()) / 1000))
+      const waitMsg = `AI is catching up, retrying in ${waitSec}s...`
+      setAnalysisError(waitMsg)
+      return { error: waitMsg, rateLimited: true }
+    }
+
+    if (abortControllersRef.current.analyze) {
+      abortControllersRef.current.analyze.abort()
+    }
+    const controller = new AbortController()
+    abortControllersRef.current.analyze = controller
+
     setLoading(true)
     setAnalysisError(null)
     try {
@@ -40,7 +76,14 @@ export function useAI() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headerAuth() },
         body: JSON.stringify(payload || { batteryId, analysisType }),
+        signal: controller.signal,
       })
+      if (res.status === 429) {
+        const retryAfter = parseInt(res.headers.get('Retry-After') || '15', 10)
+        const waitSec = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 15
+        backoffUntilRef.current.analyze = Date.now() + waitSec * 1000
+        throw new Error(`AI is catching up, retrying in ${waitSec}s...`)
+      }
       const result = await res.json().catch(() => ({}))
       if (!res.ok) {
         const errorMsg =
@@ -56,14 +99,19 @@ export function useAI() {
         setAnalysis(result.analysis)
         setDiagnostic(result.result || (typeof result.analysis === 'object' ? result.analysis : null))
         setAnalysisError(null)
+        setLastAnalyzedAt(Date.now())
       }
       return result
     } catch (e) {
+      if (e.name === 'AbortError') return { aborted: true }
       const msg = e.message || 'AI analysis failed'
       console.warn('AI analysis notice:', msg)
       setAnalysisError(msg)
       return { error: msg }
     } finally {
+      if (abortControllersRef.current.analyze === controller) {
+        abortControllersRef.current.analyze = null
+      }
       setLoading(false)
     }
   }, [])
@@ -126,9 +174,11 @@ export function useAI() {
     diagnostic,
     loading,
     analysisError,
+    lastAnalyzedAt,
     runAnalysis,
     runDiagnostic,
     fetchDiagnostics,
+    fetchLatestDiagnostic,
     deleteDiagnostic,
     diagnosticLoading,
     diagnosticError,

@@ -44,7 +44,10 @@ export default function Controls() {
       accepted: result?.accepted !== false,
       latency: `${dt}ms`,
       time: new Date().toISOString(),
-      response: result?.accepted !== false ? 'ACK_OK (ESP32 Executed)' : 'ERR_BUSY',
+      response:
+        result?.accepted !== false
+          ? 'ACK_OK (Command Queued)'
+          : result?.body?.error || result?.error || 'ERR_REJECTED',
     }
 
     setHistory((prev) => {
@@ -63,7 +66,7 @@ export default function Controls() {
     } catch (e) {}
   }
 
-  const batterySafety = data?.battery?.safety || data?.safety || 'SAFE'
+  const batterySafety = !connected || !data ? 'DISCONNECTED' : (data?.battery?.safety || data?.safety || 'SAFE')
 
   return (
     <Layout connected={connected} lastSeen={data?.timestamp} data={data}>

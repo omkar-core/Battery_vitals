@@ -22,9 +22,11 @@ export default function AIInsights({
   analysis = null,
   result = null,
   telemetry = null,
+  connected = true,
   loading = false,
   onAnalyze,
   error = null,
+  autoStatus = null,
 }) {
   const [copied, setCopied] = useState(false)
   const [rawView, setRawView] = useState(false)
@@ -72,7 +74,7 @@ export default function AIInsights({
       const key = (activeData.overall_status || activeData.safetyState || 'UNKNOWN').toUpperCase()
       return STATUS_META[key] || STATUS_META.UNKNOWN
     }
-    if (!analysis) return STATUS_META.SAFE
+    if (!analysis) return STATUS_META.UNKNOWN
     const text = typeof analysis === 'string' ? analysis.toLowerCase() : ''
     if (text.includes('critical') || text.includes('emergency') || text.includes('runaway')) return STATUS_META.CRITICAL
     if (text.includes('warning') || text.includes('high risk') || text.includes('elevated')) return STATUS_META.WARNING
@@ -90,31 +92,44 @@ export default function AIInsights({
 
   // Integrated Battery Enclosure Off-Gas & Leakage Status
   const gasStatus = useMemo(() => {
-    const mq2 = evalTelemetry ? Number(evalTelemetry.gasMq2 ?? evalTelemetry.mq2 ?? 0) : 0
-    const mq135 = evalTelemetry ? Number(evalTelemetry.gasMq135 ?? evalTelemetry.mq135 ?? 0) : 0
-    const temp = evalTelemetry ? Number(evalTelemetry.temperature ?? 0) : 0
+    if (!evalTelemetry) {
+      return {
+        level: 'OFFLINE',
+        title: '🔌 Awaiting Live ESP32 Telemetry',
+        desc: 'Connect the ESP32 node and sensors to evaluate enclosure gas concentration and thermal safety.',
+        color: 'var(--text-muted)',
+        bg: 'rgba(148, 163, 184, 0.08)',
+        border: 'var(--border)',
+      }
+    }
 
-    if (mq2 > 3000 || mq135 > 500) {
+    const rawMq2 = evalTelemetry.gasMq2 ?? evalTelemetry.mq2 ?? evalTelemetry.mq2_adc
+    const rawMq135 = evalTelemetry.gasMq135 ?? evalTelemetry.mq135 ?? evalTelemetry.mq135_adc
+    const mq2 = rawMq2 != null ? Number(rawMq2) : null
+    const mq135 = rawMq135 != null ? Number(rawMq135) : null
+    const temp = evalTelemetry.temperature != null ? Number(evalTelemetry.temperature) : null
+
+    if ((mq2 != null && mq2 > 3000) || (mq135 != null && mq135 > 500)) {
       return {
         level: 'CRITICAL',
         title: '🚨 CRITICAL: Active Battery Outgassing / Electrolyte Venting',
-        desc: `High combustible gas (${Math.round(mq2)} ADC) or toxic solvent vapors (${Math.round(mq135)} ADC) detected inside battery compartment. Severe cell rupture and thermal runaway hazard.`,
+        desc: `High combustible gas (${mq2 != null ? Math.round(mq2) : '--'} ADC) or toxic solvent vapors (${mq135 != null ? Math.round(mq135) : '--'} ADC) detected inside battery compartment. Severe cell rupture and thermal runaway hazard.`,
         color: '#FF2D55',
         bg: 'rgba(255, 45, 85, 0.14)',
         border: 'rgba(255, 45, 85, 0.35)',
       }
     }
-    if (mq2 > 1500 || mq135 > 300) {
+    if ((mq2 != null && mq2 > 1500) || (mq135 != null && mq135 > 300)) {
       return {
         level: 'WARNING',
         title: '⚠️ WARNING: Battery Off-Gas / Electrolyte Solvent Fumes Detected',
-        desc: `Elevated gas concentration detected (${Math.round(mq2)} ADC MQ-2 / ${Math.round(mq135)} ADC MQ-135). Signals early electrolyte solvent evaporation or casing breach.`,
+        desc: `Elevated gas concentration detected (${mq2 != null ? Math.round(mq2) : '--'} ADC MQ-2 / ${mq135 != null ? Math.round(mq135) : '--'} ADC MQ-135). Signals early electrolyte solvent evaporation or casing breach.`,
         color: '#FF6B35',
         bg: 'rgba(255, 107, 53, 0.14)',
         border: 'rgba(255, 107, 53, 0.35)',
       }
     }
-    if (temp > 45) {
+    if (temp != null && temp > 45) {
       return {
         level: 'CAUTION',
         title: '⚠️ THERMAL CAUTION: Elevated Battery Enclosure Temperature',
@@ -124,10 +139,20 @@ export default function AIInsights({
         border: 'rgba(255, 214, 10, 0.3)',
       }
     }
+    if (mq2 == null && mq135 == null) {
+      return {
+        level: 'OFFLINE',
+        title: '🌫️ Gas Sensors Initializing',
+        desc: 'Live packet received; awaiting MQ-2 / MQ-135 ADC readings from the ESP32 node.',
+        color: 'var(--text-muted)',
+        bg: 'rgba(148, 163, 184, 0.08)',
+        border: 'var(--border)',
+      }
+    }
     return {
       level: 'NORMAL',
       title: '🛡️ NORMAL: No Battery Venting or Electrolyte Leakage Detected',
-      desc: `Integrated MQ-2 (${Math.round(mq2)} ADC) and MQ-135 (${Math.round(mq135)} ADC) sensors confirm a clean, hermetic enclosure with no hazardous outgassing.`,
+      desc: `Integrated MQ-2 (${mq2 != null ? Math.round(mq2) : '--'} ADC) and MQ-135 (${mq135 != null ? Math.round(mq135) : '--'} ADC) sensors confirm a clean, hermetic enclosure with no hazardous outgassing.`,
       color: '#00E8A0',
       bg: 'rgba(0, 232, 160, 0.08)',
       border: 'rgba(0, 232, 160, 0.25)',
@@ -223,11 +248,12 @@ export default function AIInsights({
         )}
       </div>
 
-      {/* Action Button */}
-      <div className={styles.aiActions}>
+      {/* Action Button & Auto-AI Schedule Bar */}
+      <div className={styles.aiActions} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <button
           className={styles.primaryBtn}
-          disabled={loading}
+          disabled={loading || !connected || !evalTelemetry}
+          title={!connected || !evalTelemetry ? 'Connect live ESP32 telemetry to run AI diagnostics' : 'Run AI diagnostic on latest live telemetry'}
           onClick={() => {
             if (onAnalyze) onAnalyze({})
           }}
@@ -240,10 +266,39 @@ export default function AIInsights({
           ) : (
             <>
               <span>✨</span>
-              <span>Run AI Safety Diagnostic (Real Telemetry)</span>
+              <span>{connected && evalTelemetry ? 'Run AI Safety Diagnostic (Live Telemetry)' : 'Awaiting Live ESP32 Telemetry'}</span>
             </>
           )}
         </button>
+
+        {autoStatus && (
+          <div
+            style={{
+              fontSize: 11.5,
+              color: 'var(--text-secondary)',
+              background: 'var(--bg-surface-raised)',
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              padding: '6px 10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <span>🤖</span>
+            {!connected ? (
+              <span>Auto-AI triggers every {autoStatus.interval || 12} live updates</span>
+            ) : autoStatus.authenticated ? (
+              <span>
+                Auto-AI every {autoStatus.interval || 12} updates:{' '}
+                <strong>{autoStatus.count % (autoStatus.interval || 12)}/{autoStatus.interval || 12}</strong>
+                {autoStatus.lastAnalyzedAt ? ` • Last run ${new Date(autoStatus.lastAnalyzedAt).toLocaleTimeString()}` : ''}
+              </span>
+            ) : (
+              <span>Sign in (top-right) to enable automatic AI analysis every {autoStatus.interval || 12} updates</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Error alert */}
